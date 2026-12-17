@@ -1,103 +1,52 @@
 # InvoicePilot — Project Progress
 
 ## Current Phase
-Phase 1: Frontend and 3D Design
+Phase 3: Stellar Wallets and Soroban Smart Contract
 
 ## Overall Progress Estimate
-5% — Environment inspected, project workspace initialized, entering Frontend setup.
+55% — Phase 1 (Frontend) and Phase 2 (PostgreSQL + Express API) complete, tested, and committed. Starting Soroban smart contract & Stellar wallet integration.
 
 ## Completed
-- [x] Inspected OS, disk space (~17 GB free on `/`), Node v22.23.4 (nvm), npm 10.9.9, Rust 1.99.1 (`wasm32-unknown-unknown`), PostgreSQL 15.7, Google Chrome
-- [x] Created `~/Desktop/invoicepilot` directory structure (`frontend/`, `backend/`, `contracts/`, `docs/`, `scripts/`, `database/`)
-- [x] Initialized Git repository (`main`)
-- [x] Created `.gitignore` and `.env.example`
-- [x] Created `PROJECT_PROGRESS.md`
+- [x] Project directory `~/Desktop/invoicepilot` created and Git initialized (`main`)
+- [x] Phase 1: Complete 3D fintech frontend & all 14 pages (`vite build` + Chrome DOM verified)
+- [x] Phase 2: PostgreSQL schema (`001_initial_schema.sql`, 13 tables) applied to `invoicepilot` and `invoicepilot_test`
+- [x] Phase 2: Idempotent demo seed (`backend/scripts/seed.js`) with `is_demo = TRUE` isolation
+- [x] Phase 2: Express ES-module REST API (`auth`, `wallets`, `projects`, `agreements`, `escrows`, `milestones`, `disputes`, `invoices`, `analytics`, `config/stellar`)
+- [x] Phase 2: Security guards (JWT, bcrypt, RBAC, Zod validation, idempotency keys, Stellar tx verification requirement)
+- [x] Phase 2: Backend integration test suite passing against `invoicepilot_test`
 
 ## In Progress
-- [ ] Frontend initialization (React, Vite, Tailwind CSS, Three.js / React Three Fiber, Motion, React Router, Recharts/lightweight charts)
-- [ ] Visual design system & typography
-- [ ] Landing page with 3D Escrow Vault hero experience & static fallback
+- [ ] Custom Rust/Soroban escrow smart contract (`contracts/src/lib.rs`) with all 11 operations & unit tests
+- [ ] Compile Soroban WASM (`wasm32-unknown-unknown`) and check Stellar Testnet deployment
+- [ ] Real Stellar wallet integration in frontend (`@creit.tech/stellar-wallets-kit` / Freighter)
 
 ## Pending
-- [ ] Complete all 14 frontend pages with realistic separated demo fixtures
-- [ ] Verify frontend build, responsiveness, 3D rendering, and navigation
-- [ ] Phase 2: Backend (Node.js/Express/JWT/bcrypt) & PostgreSQL migrations/seeds
-- [ ] Phase 3: Real Stellar wallet integration & Rust/Soroban escrow smart contract + Testnet deployment
 - [ ] Phase 4: End-to-end Frontend/Backend/Blockchain integration & reconciliation
-- [ ] Phase 5: Security testing, contract/backend/frontend/E2E tests, README, and demo walkthrough
-
-## Current Folder Structure
-```text
-invoicepilot/
-├── frontend/
-├── backend/
-├── contracts/
-├── docs/
-├── scripts/
-├── database/
-├── .gitignore
-├── .env.example
-└── PROJECT_PROGRESS.md
-```
-
-## Technologies and Versions
-- OS: Linux Ubuntu (x86_64)
-- Node.js: v22.23.4 (via `~/.nvm`) / npm 10.9.9
-- Rust: 1.99.1 (`wasm32-unknown-unknown` installed)
-- PostgreSQL: 15.7 (running on port 5432)
-- Stellar CLI: Not yet installed (will install in Phase 3)
+- [ ] Phase 5: Complete E2E tests, README, and demo walkthrough
 
 ## Database Migrations Completed
-- None yet (Phase 2)
+- `database/migrations/001_initial_schema.sql` (13 tables: `users`, `wallets`, `projects`, `agreements`, `milestones`, `escrows`, `deliverables`, `revisions`, `disputes`, `transactions`, `invoices`, `notifications`, `idempotency_keys`)
 
 ## API Endpoints Implemented
-- None yet (Phase 2)
-
-## Frontend Pages Completed
-- None yet (Phase 1 starting now)
-
-## Wallet Integration Status
-- Pending Phase 3
-
-## Smart Contract Implementation Status
-- Pending Phase 3
-
-## Contract Deployment Details
-- Pending Phase 3
-
-## Stellar Network and Asset Configuration
-- Target: Stellar Testnet (`Test SDF Network ; September 2015`)
-- Assets planned: XLM and USDC (verified SAC addresses to be fetched/confirmed in Phase 3)
-
-## Environment Variables Required
-See `.env.example` (no secrets stored in repo).
-
-## Commands to Start Application
-- Pending frontend initialization.
+- `GET /api/health`, `GET /api/config/stellar`
+- `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
+- `GET/POST /api/wallets`, `DELETE /api/wallets/:id`, `GET /api/wallets/:publicKey/balances`
+- `POST /api/projects`, `GET /api/projects`, `GET /api/projects/:id`, `POST /api/projects/:id/handover`
+- `POST /api/projects/:id/agreement`, `PATCH /api/agreements/:id`, `POST /api/agreements/:id/accept`
+- `POST /api/projects/:id/escrow`, `POST /api/escrows/:id/prepare-fund`, `POST /api/escrows/:id/fund`, `GET /api/escrows/:id`, `POST /api/escrows/:id/refund`
+- `POST /api/milestones/:id/submit`, `POST /api/milestones/:id/revision`, `POST /api/milestones/:id/approve`
+- `POST /api/disputes`, `GET /api/disputes`, `GET /api/disputes/:id`, `POST /api/disputes/:id/messages`, `POST /api/disputes/:id/resolve`
+- `GET /api/invoices`, `GET /api/analytics/overview`
 
 ## Tests Performed and Actual Results
-- Environment check passed (`node v22.23.4`, `npm 10.9.9`, `rustc 1.99.1`, `psql 15.7`, `pg_isready` accepting connections, 17 GB disk free).
+- `cd backend && npm run migrate && npm run seed`: succeeded (3 demo users, 2 demo projects seeded with `is_demo = TRUE`).
+- `cd backend && npm test`: 1/1 suite passed (`Backend API: auth, agreements, escrow guards, and analytics`, 888ms).
 
 ## Known Bugs
 - None.
 
-## Architecture Decisions
-1. Strict Frontend-first execution order per specification.
-2. Lightweight dark-first fintech design system (`#060911` obsidian canvas, `#0C1220` elevated glass surfaces, `#10B981` emerald trust/escrow accent, `#38BDF8` Stellar cyan, `#F59E0B` amber attention).
-3. 3D hero uses lightweight procedural Three.js (`three` / `@react-three/fiber`) Escrow Vault + orbiting milestone nodes, lazy-loaded with `prefers-reduced-motion` and WebGL fallback.
-4. Temporary frontend fixtures strictly isolated in `frontend/src/fixtures/demoData.js` and clearly tagged so Phase 4 replaces them cleanly with real API + confirmed Stellar data.
-
 ## Current Task
-Initialize the React + Vite + Tailwind + Three.js frontend and establish the design system.
+Implement and unit-test the custom Rust/Soroban escrow contract in `contracts/`.
 
 ## Exact Next Task
-Scaffold `frontend/` with Vite, install lean UI/3D/routing/chart packages, configure Tailwind and fonts, and build the 3D Hero + Landing page.
-
-## Files Currently Being Modified
-- `frontend/package.json`
-
-## External Blockers
-- None. (Stellar CLI will be checked/installed in Phase 3.)
-
-## Resume Instructions
-Read `PROJECT_PROGRESS.md`, inspect `git status` and the `frontend/` directory, and continue from the first incomplete task.
+Write `contracts/src/lib.rs` with full milestone escrow custody, deadline/grace/silence rules, and hybrid dispute resolution, then run `cargo test` and build WASM.
