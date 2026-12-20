@@ -14,6 +14,7 @@ const {
   getNetwork: getFreighterNetwork,
   requestAccess,
   signMessage: freighterSignMessage,
+  signTransaction: freighterSignTransaction,
 } = freighter
 
 if (
@@ -338,6 +339,27 @@ export async function signTransactionWithWallet(xdrString, address, options = {}
     }
     return parsed.toXDR();
   }
+
+  if (connectedMode === 'freighter') {
+    try {
+      const net = await getFreighterNetwork();
+      if (net?.error) throw new Error(net.error.message || 'Could not read wallet network');
+      assertNetwork(net?.networkPassphrase);
+      const result = await freighterSignTransaction(xdrString, {
+        address,
+        networkPassphrase: EXPECTED_NETWORK_PASSPHRASE,
+      });
+      if (result?.error || !result?.signedTxXdr) {
+        throw new Error(
+          result?.error?.message || 'Freighter did not return a signed transaction'
+        );
+      }
+      return result.signedTxXdr;
+    } catch (err) {
+      throw normalizeWalletError(err);
+    }
+  }
+
   initKit();
   try {
     const net = await StellarWalletsKit.getNetwork();

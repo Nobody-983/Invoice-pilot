@@ -10,8 +10,6 @@ contracts/target/
 *.log
 
 # Environment
-.env
-.env.local
 .env.*.local
 backend/.env
 frontend/.env
@@ -19,9 +17,9 @@ frontend/.env
 # OS & Editor
 .DS_Store
 Thumbs.db
-.vscode/
 .idea/
 
 # Uploads / local scratch
 backend/uploads/
 *.sqlite
+config.bat
