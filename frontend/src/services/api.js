@@ -1,6 +1,21 @@
 import axios from 'axios';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
+// The API base must include the /api path prefix. A build without it would
+// send every request to /health, /auth/challenge, etc. on the backend root,
+// which returns 404. Normalize the trailing slash and make sure the prefix
+// exists so a misconfigured VITE_API_URL cannot silently break all calls.
+function resolveApiBase(raw) {
+  const value = (raw || 'http://localhost:4000/api').trim().replace(/\/+$/, '');
+  const base = value.endsWith('/api') ? value : `${value}/api`;
+  if (import.meta.env.DEV && raw && !value.endsWith('/api')) {
+    console.warn(
+      `[api] VITE_API_URL was missing the /api path; using ${base}. Set VITE_API_URL to https://<backend-host>/api.`
+    );
+  }
+  return base;
+}
+
+const API_BASE = resolveApiBase(import.meta.env.VITE_API_URL);
 const TOKEN_KEY = 'invoicepilot_wallet_session';
 
 export function getToken() {

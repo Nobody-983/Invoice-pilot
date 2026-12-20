@@ -30,9 +30,11 @@ function cleanEnvValue(value) {
   return cleaned;
 }
 
-// Browsers send the Origin header without a trailing slash. Normalize
-// FRONTEND_URL to a canonical origin so https://app/ matches https://app.
-function normalizeFrontendUrl(value) {
+// Browsers send the Origin header without a trailing slash. FRONTEND_URL is
+// normalized to a canonical origin so https://app/ matches https://app.
+// In production a trailing slash is a common paste mistake that makes every
+// browser request fail with an opaque CORS error, so it is rejected loudly.
+function normalizeFrontendUrl(value, { production = false } = {}) {
   const raw = cleanEnvValue(value) || 'http://localhost:5173';
   let parsed;
   try {
@@ -44,6 +46,13 @@ function normalizeFrontendUrl(value) {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Invalid FRONTEND_URL: only http:// and https:// URLs are supported');
+  }
+  if (production && raw.endsWith('/')) {
+    throw new Error(
+      `Invalid FRONTEND_URL: ${raw} ends with a slash. Origins must not have one. ` +
+        'Use the exact browser origin with no trailing slash, for example ' +
+        'https://invoice-pilot-blush.vercel.app'
+    );
   }
   return parsed.origin;
 }
@@ -75,7 +84,9 @@ const usdcSacAddress =
   cleanEnvValue(process.env.STELLAR_USDC_SAC_ADDRESS) ||
   new Asset('USDC', usdcIssuer).contractId(networkPassphrase);
 
-const frontendUrl = normalizeFrontendUrl(process.env.FRONTEND_URL);
+const frontendUrl = normalizeFrontendUrl(process.env.FRONTEND_URL, {
+  production: isProduction,
+});
 const port = Number(process.env.PORT || 4000);
 
 const homeDomain = hostOf(process.env.AUTH_HOME_DOMAIN) || hostOf(frontendUrl);

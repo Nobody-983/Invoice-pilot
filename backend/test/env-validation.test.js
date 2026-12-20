@@ -27,18 +27,18 @@ function runConfig(overrides = {}, expression = 'JSON.stringify(config)') {
 
 const baseProdEnv = {
   NODE_ENV: 'production',
-  FRONTEND_URL: 'https://invoice-pilot-blush.vercel.app/',
+  FRONTEND_URL: 'https://invoice-pilot-blush.vercel.app',
   JWT_SECRET: 'test_jwt_secret_that_is_definitely_long_enough_1234567890',
   STELLAR_AUTH_SERVER_SECRET: Keypair.random().secret(),
   AUTH_HOME_DOMAIN: 'invoice-pilot-blush.vercel.app',
   AUTH_WEB_AUTH_DOMAIN: 'invoice-pilot-b8su.onrender.com',
 };
 
-test('FRONTEND_URL trailing slashes are normalized and dev keeps localhost origins', () => {
+test('FRONTEND_URL trailing slash is rejected in production and dev still normalizes', () => {
   const res = runConfig(
     {
       NODE_ENV: 'test',
-      FRONTEND_URL: 'https://invoice-pilot-blush.vercel.app///',
+      FRONTEND_URL: 'https://invoice-pilot-blush.vercel.app/',
       JWT_SECRET: 'test_secret_invoicepilot',
       STELLAR_AUTH_SERVER_SECRET: '',
       AUTH_HOME_DOMAIN: '',
@@ -60,7 +60,17 @@ test('FRONTEND_URL trailing slashes are normalized and dev keeps localhost origi
   assert.equal(parsed.webAuthDomain, 'localhost:4000');
 });
 
-test('production only allows the exact normalized frontend origin', () => {
+test('production rejects FRONTEND_URL with a trailing slash', () => {
+  const res = runConfig({
+    ...baseProdEnv,
+    FRONTEND_URL: 'https://invoice-pilot-blush.vercel.app/',
+  });
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /trailing slash/i);
+  assert.match(res.stderr, /FRONTEND_URL/i);
+});
+
+test('production only allows the exact frontend origin (no trailing slash allowed)', () => {
   const res = runConfig(
     baseProdEnv,
     'JSON.stringify({ frontendUrl: config.frontendUrl, allowedOrigins: config.cors.allowedOrigins })'

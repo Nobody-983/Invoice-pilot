@@ -4,7 +4,7 @@ import http from 'node:http';
 import { Keypair } from '@stellar/stellar-sdk';
 
 process.env.NODE_ENV = 'production';
-process.env.FRONTEND_URL = 'https://invoice-pilot-blush.vercel.app/';
+process.env.FRONTEND_URL = 'https://invoice-pilot-blush.vercel.app';
 process.env.JWT_SECRET = 'test_cors_secret_that_is_at_least_32_characters_long';
 process.env.STELLAR_AUTH_SERVER_SECRET = Keypair.random().secret();
 
@@ -74,6 +74,14 @@ test('unknown origins are rejected on preflight and receive no CORS headers', as
   });
   assert.equal(actual.status, 200);
   assert.equal(actual.headers.get('access-control-allow-origin'), null);
+});
+
+test('a trailing-slash origin does not match and gets no CORS header', async () => {
+  const res = await fetch(`${baseUrl}/api/health`, {
+    headers: { Origin: 'https://invoice-pilot-blush.vercel.app/' },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('access-control-allow-origin'), null);
 });
 
 test('production does not allow localhost origins', async () => {
