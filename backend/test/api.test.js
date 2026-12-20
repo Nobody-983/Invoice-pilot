@@ -4,25 +4,28 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Keypair } from '@stellar/stellar-sdk';
+import { Keypair, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
 
-// Point tests at isolated invoicepilot_test database
 process.env.DATABASE_URL =
   process.env.TEST_DATABASE_URL ||
   'postgresql://acknowlege@/invoicepilot_test?host=/var/run/postgresql';
 process.env.JWT_SECRET = 'test_secret_invoicepilot';
+process.env.STELLAR_ESCROW_CONTRACT_ID = '';
+process.env.STELLAR_RESOLVER_PUBLIC_KEY = '';
 
 const { createApp } = await import('../src/app.js');
 const { pool } = await import('../src/db/pool.js');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const migrationSql = fs.readFileSync(
-  path.resolve(__dirname, '../../database/migrations/001_initial_schema.sql'),
-  'utf8'
-);
+const migrationsDir = path.resolve(__dirname, '../../database/migrations');
+const migrationFiles = fs
+  .readdirSync(migrationsDir)
+  .filter((f) => f.endsWith('.sql'))
+  .sort();
 
 let server;
 let baseUrl;
+const U = (units) => (BigInt(units) * 10_000_000n).toString();
 
 async function reqJson(method, urlPath, body = null, token = null, headers = {}) {
   const res = await fetch(`${baseUrl}${urlPath}`, {
@@ -38,10 +41,40 @@ async function reqJson(method, urlPath, body = null, token = null, headers = {})
   return { status: res.status, data };
 }
 
+async function requestChallenge(walletAddress) {
+  return reqJson('POST', '/api/auth/challenge', { walletAddress });
+}
+
+async function signChallenge(challenge, keypair, passphrase = Networks.TESTNET) {
+  const tx = TransactionBuilder.fromXDR(challenge, passphrase);
+  tx.sign(keypair);
+  return tx.toXDR();
+}
+
+async function authenticate(keypair, overrides = {}) {
+  const ch = await requestChallenge(keypair.publicKey());
+  assert.equal(ch.status, 200, `challenge failed: ${JSON.stringify(ch.data)}`);
+  const signedChallenge =
+    overrides.signedChallenge ||
+    (await signChallenge(ch.data.challenge, keypair, overrides.signPassphrase));
+  return reqJson('POST', '/api/auth/verify', {
+    walletAddress: keypair.publicKey(),
+    signedChallenge,
+    ...(overrides.networkPassphrase !== undefined
+      ? { networkPassphrase: overrides.networkPassphrase }
+      : {}),
+  });
+}
+
 test.before(async () => {
-  await pool.query(migrationSql);
+  for (const file of migrationFiles) {
+    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+    await pool.query(sql);
+  }
   await pool.query(
-    'TRUNCATE users, wallets, projects, agreements, milestones, escrows, deliverables, revisions, disputes, transactions, invoices, notifications, idempotency_keys CASCADE'
+    `TRUNCATE users, wallets, projects, agreements, milestones, escrows, deliverables,
+      submission_files, revisions, disputes, transactions, invoices, invoice_payments, notifications,
+      conversations, messages, deadline_extensions, idempotency_keys, auth_challenges, auth_sessions CASCADE`
   );
   const app = createApp();
   server = http.createServer(app);
@@ -55,79 +88,172 @@ test.after(async () => {
   await pool.end();
 });
 
-test('Backend API: auth, agreements, escrow guards, and analytics', async () => {
-  // 1. Health & Stellar config
+test('health, Stellar config, and legacy email auth endpoints removed', async () => {
   const health = await reqJson('GET', '/api/health');
   assert.equal(health.status, 200);
   assert.equal(health.data.ok, true);
   assert.equal(health.data.network, 'TESTNET');
 
-  const stellarCfg = await reqJson('GET', '/api/config/stellar');
-  assert.equal(stellarCfg.status, 200);
-  assert.ok(stellarCfg.data.assets.XLM.sacAddress.startsWith('C'));
-  assert.ok(stellarCfg.data.assets.USDC.sacAddress.startsWith('C'));
+  const cfg = await reqJson('GET', '/api/config/stellar');
+  assert.equal(cfg.status, 200);
+  assert.ok(cfg.data.assets.XLM.sacAddress.startsWith('C'));
+  assert.ok(cfg.data.assets.USDC.sacAddress.startsWith('C'));
+  assert.equal(cfg.data.auth.scheme, 'SEP-10');
 
-  // 2. Register Freelancer & Client
-  const fReg = await reqJson('POST', '/api/auth/register', {
-    name: 'Test Freelancer',
-    email: 'freelancer@test.io',
+  const register = await reqJson('POST', '/api/auth/register', {
+    email: 'a@b.com',
     password: 'Password123!',
-    role: 'freelancer',
   });
-  assert.equal(fReg.status, 201);
-  assert.ok(fReg.data.token);
-  const freelancerToken = fReg.data.token;
-
-  const cReg = await reqJson('POST', '/api/auth/register', {
-    name: 'Test Client',
-    email: 'client@test.io',
+  assert.equal(register.status, 404);
+  const login = await reqJson('POST', '/api/auth/login', {
+    email: 'a@b.com',
     password: 'Password123!',
-    role: 'client',
   });
-  assert.equal(cReg.status, 201);
-  const clientToken = cReg.data.token;
+  assert.equal(login.status, 404);
+});
 
-  // Duplicate email rejected
-  const dup = await reqJson('POST', '/api/auth/register', {
-    name: 'Dup',
-    email: 'freelancer@test.io',
-    password: 'Password123!',
-    role: 'freelancer',
+let freelancerKp;
+let clientKp;
+let freelancerToken;
+let clientToken;
+
+test('wallet challenge, signature verification, replay and invalid signature rejection', async () => {
+  freelancerKp = Keypair.random();
+
+  const badAddr = await requestChallenge('NOT_A_WALLET');
+  assert.equal(badAddr.status, 400);
+
+  const ch = await requestChallenge(freelancerKp.publicKey());
+  assert.equal(ch.status, 200);
+  assert.ok(ch.data.challenge);
+  assert.equal(ch.data.networkPassphrase, Networks.TESTNET);
+  assert.ok(new Date(ch.data.expiresAt).getTime() > Date.now());
+
+  const signed = await signChallenge(ch.data.challenge, freelancerKp);
+  const verified = await reqJson('POST', '/api/auth/verify', {
+    walletAddress: freelancerKp.publicKey(),
+    signedChallenge: signed,
+    networkPassphrase: Networks.TESTNET,
   });
-  assert.equal(dup.status, 409);
+  assert.equal(verified.status, 200);
+  assert.ok(verified.data.token);
+  assert.equal(verified.data.user.wallet_address, freelancerKp.publicKey());
+  assert.equal(verified.data.isNewUser, true);
+  assert.equal(verified.data.wallet.publicKey, freelancerKp.publicKey());
+  freelancerToken = verified.data.token;
 
-  // Wrong password rejected
-  const badLogin = await reqJson('POST', '/api/auth/login', {
-    email: 'freelancer@test.io',
-    password: 'WrongPassword',
+  // Replay rejected
+  const replay = await reqJson('POST', '/api/auth/verify', {
+    walletAddress: freelancerKp.publicKey(),
+    signedChallenge: signed,
   });
-  assert.equal(badLogin.status, 401);
+  assert.equal(replay.status, 401);
+  assert.match(replay.data.error, /already been used/i);
 
-  // 3. Wallet validation & linking
-  const badWallet = await reqJson(
-    'POST',
-    '/api/wallets',
-    { publicKey: 'NOT_A_VALID_STELLAR_KEY', network: 'TESTNET' },
+  // Invalid signature signed by a different wallet rejected
+  const strangerKp = Keypair.random();
+  const ch2 = await requestChallenge(freelancerKp.publicKey());
+  const wrongSigned = await signChallenge(ch2.data.challenge, strangerKp);
+  const invalidSig = await reqJson('POST', '/api/auth/verify', {
+    walletAddress: freelancerKp.publicKey(),
+    signedChallenge: wrongSigned,
+  });
+  assert.equal(invalidSig.status, 401);
+
+  // Wrong network: explicit passphrase mismatch -> 400
+  const ch3 = await requestChallenge(freelancerKp.publicKey());
+  const wrongNet = await reqJson('POST', '/api/auth/verify', {
+    walletAddress: freelancerKp.publicKey(),
+    signedChallenge: await signChallenge(ch3.data.challenge, freelancerKp),
+    networkPassphrase: Networks.PUBLIC,
+  });
+  assert.equal(wrongNet.status, 400);
+  assert.match(wrongNet.data.error, /Unsupported Stellar network/i);
+
+  // Wrong network: signed over different passphrase -> 401
+  const ch4 = await requestChallenge(freelancerKp.publicKey());
+  const pubSigned = await signChallenge(ch4.data.challenge, freelancerKp, Networks.PUBLIC);
+  const wrongNetSig = await reqJson('POST', '/api/auth/verify', {
+    walletAddress: freelancerKp.publicKey(),
+    signedChallenge: pubSigned,
+  });
+  assert.equal(wrongNetSig.status, 401);
+
+  // Expired challenge rejected
+  const ch5 = await requestChallenge(freelancerKp.publicKey());
+  await pool.query(
+    `UPDATE auth_challenges SET expires_at = NOW() - INTERVAL '5 seconds'
+     WHERE wallet_address = $1 AND used_at IS NULL`,
+    [freelancerKp.publicKey()]
+  );
+  const expiredSig = await signChallenge(ch5.data.challenge, freelancerKp);
+  const expired = await reqJson('POST', '/api/auth/verify', {
+    walletAddress: freelancerKp.publicKey(),
+    signedChallenge: expiredSig,
+  });
+  assert.equal(expired.status, 401);
+  assert.match(expired.data.error, /expired/i);
+
+  assert.equal('password_hash' in verified.data.user, false);
+  assert.equal('email' in verified.data.user, false);
+});
+
+test('authenticated session, profile update, user creation and logout revocation', async () => {
+  const me = await reqJson('GET', '/api/auth/me', null, freelancerToken);
+  assert.equal(me.status, 200);
+  assert.equal(me.data.user.wallet_address, freelancerKp.publicKey());
+  assert.equal(me.data.wallets.length, 1);
+  assert.ok(me.data.wallets[0].verified_at);
+
+  const noAuth = await reqJson('GET', '/api/auth/me');
+  assert.equal(noAuth.status, 401);
+
+  clientKp = Keypair.random();
+  const clientAuth = await authenticate(clientKp);
+  assert.equal(clientAuth.status, 200);
+  assert.equal(clientAuth.data.isNewUser, true);
+  clientToken = clientAuth.data.token;
+
+  const again = await authenticate(clientKp);
+  assert.equal(again.status, 200);
+  assert.equal(again.data.isNewUser, false);
+  assert.equal(again.data.user.id, clientAuth.data.user.id);
+
+  const profile = await reqJson(
+    'PATCH',
+    '/api/auth/profile',
+    { username: 'client_user', role: 'client', company: 'Northstar Labs' },
     clientToken
   );
-  assert.equal(badWallet.status, 400);
+  assert.equal(profile.status, 200);
+  assert.equal(profile.data.user.username, 'client_user');
+  assert.equal(profile.data.user.role, 'client');
 
-  const clientKp = Keypair.random();
-  const linkRes = await reqJson(
-    'POST',
-    '/api/wallets',
-    { publicKey: clientKp.publicKey(), network: 'TESTNET', provider: 'Freighter' },
-    clientToken
+  const dupName = await reqJson(
+    'PATCH',
+    '/api/auth/profile',
+    { username: 'client_user' },
+    freelancerToken
   );
-  assert.equal(linkRes.status, 201);
-  assert.equal(linkRes.data.wallet.public_key, clientKp.publicKey());
+  assert.equal(dupName.status, 409);
 
-  // 4. Role authorization: Client cannot create freelancer project
+  const tempKp = Keypair.random();
+  const tempAuth = await authenticate(tempKp);
+  const logout = await reqJson('POST', '/api/auth/logout', {}, tempAuth.data.token);
+  assert.equal(logout.status, 200);
+  const afterLogout = await reqJson('GET', '/api/auth/me', null, tempAuth.data.token);
+  assert.equal(afterLogout.status, 401);
+});
+
+let createdProject;
+let createdEscrow;
+
+test('wallet-based project creation, mutual agreement versioning and escrow guards', async () => {
   const projectPayload = {
     title: 'Escrow Security Build',
     description: 'Build audited integration tests and dashboard.',
     clientName: 'Test Client',
-    clientEmail: 'client@test.io',
+    clientWalletAddress: clientKp.publicKey(),
     assetCode: 'USDC',
     deadlineAt: '2027-02-01T23:59:59.000Z',
     terms: {
@@ -142,13 +268,13 @@ test('Backend API: auth, agreements, escrow guards, and analytics', async () => 
       {
         title: 'Milestone 1',
         acceptanceCriteria: 'Initial delivery',
-        amountUnits: '5000000000', // $500
+        amountUnits: U(500),
         dueAt: '2027-01-15T23:59:59.000Z',
       },
       {
         title: 'Milestone 2',
         acceptanceCriteria: 'Final delivery',
-        amountUnits: '5000000000', // $500
+        amountUnits: U(500),
         dueAt: '2027-02-01T23:59:59.000Z',
       },
     ],
@@ -159,20 +285,27 @@ test('Backend API: auth, agreements, escrow guards, and analytics', async () => 
 
   const projRes = await reqJson('POST', '/api/projects', projectPayload, freelancerToken);
   assert.equal(projRes.status, 201);
-  const project = projRes.data.project;
-  assert.equal(project.total_amount_units, '10000000000');
-  const agId = project.latestAgreement.id;
+  createdProject = projRes.data.project;
+  assert.equal(createdProject.total_amount_units, U(1000));
+  assert.equal(createdProject.client_wallet_address, clientKp.publicKey());
+  const agId = createdProject.latestAgreement.id;
 
-  // 5. Escrow cannot be created before client accepts agreement
+  const badWalletProject = await reqJson(
+    'POST',
+    '/api/projects',
+    { ...projectPayload, clientWalletAddress: 'invalid' },
+    freelancerToken
+  );
+  assert.equal(badWalletProject.status, 400);
+
   const earlyEscrow = await reqJson(
     'POST',
-    `/api/projects/${project.id}/escrow`,
+    `/api/projects/${createdProject.id}/escrow`,
     {},
     clientToken
   );
   assert.equal(earlyEscrow.status, 409);
 
-  // Client requests revision -> Freelancer proposes v2 -> Both accept
   const reqRev = await reqJson(
     'PATCH',
     `/api/agreements/${agId}`,
@@ -184,7 +317,7 @@ test('Backend API: auth, agreements, escrow guards, and analytics', async () => 
 
   const v2Res = await reqJson(
     'POST',
-    `/api/projects/${project.id}/agreement`,
+    `/api/projects/${createdProject.id}/agreement`,
     {
       terms: { ...projectPayload.terms, reviewPeriodHours: 96 },
       revisionNote: 'Updated review period to 96h',
@@ -193,6 +326,7 @@ test('Backend API: auth, agreements, escrow guards, and analytics', async () => 
   );
   assert.equal(v2Res.status, 201);
   const v2Id = v2Res.data.agreement.id;
+  assert.equal(v2Res.data.agreement.version, 2);
 
   const fAcc = await reqJson('POST', `/api/agreements/${v2Id}/accept`, {}, freelancerToken);
   assert.equal(fAcc.status, 200);
@@ -202,7 +336,6 @@ test('Backend API: auth, agreements, escrow guards, and analytics', async () => 
   assert.equal(cAcc.status, 200);
   assert.equal(cAcc.data.agreement.status, 'FINALIZED');
 
-  // Cannot edit finalized agreement
   const editLocked = await reqJson(
     'PATCH',
     `/api/agreements/${v2Id}`,
@@ -211,38 +344,983 @@ test('Backend API: auth, agreements, escrow guards, and analytics', async () => 
   );
   assert.equal(editLocked.status, 409);
 
-  // 6. Create Escrow & verify security guards on fund
-  const escRes = await reqJson('POST', `/api/projects/${project.id}/escrow`, {}, clientToken);
+  const escRes = await reqJson('POST', `/api/projects/${createdProject.id}/escrow`, {}, clientToken);
   assert.equal(escRes.status, 201);
-  const escrowId = escRes.data.escrow.id;
+  createdEscrow = escRes.data.escrow;
+  assert.equal(createdEscrow.status, 'CREATED');
+  assert.ok(createdEscrow.onchain_escrow_id);
 
-  // Reject wrong wallet ownership
   const strangerKp = Keypair.random();
   const wrongWalletFund = await reqJson(
     'POST',
-    `/api/escrows/${escrowId}/fund`,
-    {
-      txHash: 'a'.repeat(64),
-      clientPublicKey: strangerKp.publicKey(),
-    },
+    `/api/escrows/${createdEscrow.id}/fund`,
+    { txHash: 'a'.repeat(64), clientPublicKey: strangerKp.publicKey() },
     clientToken
   );
   assert.equal(wrongWalletFund.status, 403);
 
-  // Reject invalid txHash format
   const badTxFormat = await reqJson(
     'POST',
-    `/api/escrows/${escrowId}/fund`,
-    {
-      txHash: 'fake_tx_hash',
-      clientPublicKey: clientKp.publicKey(),
-    },
+    `/api/escrows/${createdEscrow.id}/fund`,
+    { txHash: 'not-a-hash', clientPublicKey: clientKp.publicKey() },
     clientToken
   );
   assert.equal(badTxFormat.status, 400);
 
-  // 7. Analytics overview works cleanly
-  const analyticsRes = await reqJson('GET', '/api/analytics/overview', null, freelancerToken);
-  assert.equal(analyticsRes.status, 200);
-  assert.equal(analyticsRes.data.metrics.releasedUsdcUnits, '0');
+  const prepareFund = await reqJson(
+    'POST',
+    `/api/escrows/${createdEscrow.id}/prepare-fund`,
+    {},
+    clientToken
+  );
+  assert.equal(prepareFund.status, 503);
+
+  const prepareCreate = await reqJson(
+    'POST',
+    `/api/escrows/${createdEscrow.id}/prepare-create`,
+    {},
+    clientToken
+  );
+  assert.equal(prepareCreate.status, 503);
+
+  const balance = await reqJson('GET', `/api/escrows/${createdEscrow.id}/balance`, null, clientToken);
+  assert.equal(balance.status, 200);
+  assert.equal(balance.data.dbBalance.remainingUnits, U(1000));
+  assert.equal(balance.data.onchain.available, false);
+});
+
+test('invoice centre: draft lifecycle, integer totals, editing, sharing, PDF and status updates', async () => {
+  const future = new Date(Date.now() + 10 * 86400000).toISOString();
+  const createRes = await reqJson(
+    'POST',
+    '/api/invoices',
+    {
+      projectId: createdProject.id,
+      clientName: 'Test Client',
+      clientWalletAddress: clientKp.publicKey(),
+      projectName: 'Escrow Security Build',
+      description: 'Design and build services',
+      dueDate: future,
+      lineItems: [
+        { description: 'Design', quantity: '2', unitPriceUnits: U(100) },
+        { description: 'Build', quantity: '1', unitPriceUnits: U(50) },
+      ],
+      discountUnits: U(10),
+      taxBps: 500,
+      assetCode: 'USDC',
+    },
+    freelancerToken
+  );
+  assert.equal(createRes.status, 201, JSON.stringify(createRes.data));
+  const inv = createRes.data.invoice;
+  assert.match(inv.invoiceNumber, /^IP-\d{4}-/);
+  assert.equal(inv.status, 'DRAFT');
+  assert.equal(inv.subtotalUnits, U(250));
+  assert.equal(inv.discountUnits, U(10));
+  assert.equal(inv.taxUnits, U(12));
+  assert.equal(inv.totalUnits, U(252));
+  assert.equal(inv.freelancerWallet, freelancerKp.publicKey());
+  assert.equal(inv.clientWallet, clientKp.publicKey());
+  assert.equal(inv.escrow.status, 'CREATED');
+
+  const badInvoice = await reqJson(
+    'POST',
+    '/api/invoices',
+    {
+      clientName: 'X',
+      projectName: 'Bad',
+      dueDate: future,
+      lineItems: [{ description: 'A', quantity: '1', unitPriceUnits: U(10) }],
+      discountUnits: U(11),
+      assetCode: 'USDC',
+    },
+    freelancerToken
+  );
+  assert.equal(badInvoice.status, 400);
+
+  const edit = await reqJson(
+    'PATCH',
+    `/api/invoices/${inv.id}`,
+    {
+      description: 'Updated scope',
+      taxBps: 0,
+      discountUnits: '0',
+      lineItems: [{ description: 'Updated design', quantity: '3', unitPriceUnits: U(100) }],
+    },
+    freelancerToken
+  );
+  assert.equal(edit.status, 200);
+  assert.equal(edit.data.invoice.subtotalUnits, U(300));
+  assert.equal(edit.data.invoice.taxUnits, '0');
+  assert.equal(edit.data.invoice.totalUnits, U(300));
+  assert.equal(edit.data.invoice.description, 'Updated scope');
+
+  const listDraft = await reqJson('GET', '/api/invoices?status=DRAFT', null, freelancerToken);
+  assert.equal(listDraft.status, 200);
+  assert.ok(listDraft.data.invoices.some((i) => i.id === inv.id));
+
+  const otherKp = Keypair.random();
+  const otherAuth = await authenticate(otherKp);
+  const otherToken = otherAuth.data.token;
+  const forbidden = await reqJson('GET', `/api/invoices/${inv.id}`, null, otherToken);
+  assert.equal(forbidden.status, 403);
+  const forbiddenEdit = await reqJson(
+    'PATCH',
+    `/api/invoices/${inv.id}`,
+    { description: 'hack' },
+    otherToken
+  );
+  assert.equal(forbiddenEdit.status, 403);
+
+  const send = await reqJson('POST', `/api/invoices/${inv.id}/send`, {}, freelancerToken);
+  assert.equal(send.status, 200);
+  assert.equal(send.data.invoice.status, 'SENT');
+  assert.ok(send.data.shareToken);
+  assert.ok(send.data.shareUrl.includes(send.data.shareToken));
+
+  const editAfterSend = await reqJson(
+    'PATCH',
+    `/api/invoices/${inv.id}`,
+    { description: 'late edit' },
+    freelancerToken
+  );
+  assert.equal(editAfterSend.status, 409);
+
+  const shared = await reqJson('GET', `/api/invoices/share/${send.data.shareToken}`);
+  assert.equal(shared.status, 200);
+  assert.equal(shared.data.invoice.status, 'VIEWED');
+
+  const sharedPdf = await fetch(
+    `${baseUrl}/api/invoices/share/${send.data.shareToken}/pdf`
+  );
+  assert.equal(sharedPdf.status, 200);
+  const sharedPdfBytes = Buffer.from(await sharedPdf.arrayBuffer());
+  assert.equal(sharedPdfBytes.slice(0, 5).toString('ascii'), '%PDF-');
+
+  const pdfRes = await fetch(`${baseUrl}/api/invoices/${inv.id}/pdf`, {
+    headers: { Authorization: `Bearer ${freelancerToken}` },
+  });
+  assert.equal(pdfRes.status, 200);
+  assert.match(pdfRes.headers.get('content-type') || '', /application\/pdf/);
+  const pdfBytes = Buffer.from(await pdfRes.arrayBuffer());
+  assert.ok(pdfBytes.length > 2000, `PDF too small: ${pdfBytes.length}`);
+  assert.equal(pdfBytes.slice(0, 5).toString('ascii'), '%PDF-');
+
+  const pdfNoAuth = await fetch(`${baseUrl}/api/invoices/${inv.id}/pdf`);
+  assert.equal(pdfNoAuth.status, 401);
+
+  await pool.query(
+    `INSERT INTO invoice_payments (invoice_id, amount_units, asset_code, tx_hash, status, paid_at)
+     VALUES ($1, $2, 'USDC', $3, 'CONFIRMED', NOW())`,
+    [inv.id, U(100), 'b'.repeat(64)]
+  );
+  const partial = await reqJson('GET', `/api/invoices/${inv.id}`, null, freelancerToken);
+  assert.equal(partial.status, 200);
+  assert.equal(partial.data.invoice.status, 'PARTIALLY_PAID');
+  assert.equal(partial.data.invoice.paidUnits, U(100));
+  assert.equal(partial.data.invoice.balanceUnits, U(200));
+  assert.equal(partial.data.invoice.payments.length, 1);
+
+  await pool.query(
+    `INSERT INTO invoice_payments (invoice_id, amount_units, asset_code, tx_hash, status, paid_at)
+     VALUES ($1, $2, 'USDC', $3, 'CONFIRMED', NOW())`,
+    [inv.id, U(200), 'c'.repeat(64)]
+  );
+  const paid = await reqJson('GET', `/api/invoices/${inv.id}`, null, freelancerToken);
+  assert.equal(paid.data.invoice.status, 'PAID');
+  assert.equal(paid.data.invoice.balanceUnits, '0');
+  assert.equal(paid.data.invoice.payments.length, 2);
+
+  const history = await reqJson('GET', `/api/invoices/${inv.id}/payments`, null, clientToken);
+  assert.equal(history.status, 200);
+  assert.equal(history.data.payments.length, 2);
+
+  const badPayment = await reqJson(
+    'POST',
+    `/api/invoices/${inv.id}/payments`,
+    { txHash: 'zz' },
+    freelancerToken
+  );
+  assert.equal(badPayment.status, 400);
+
+  const overdueCreate = await reqJson(
+    'POST',
+    '/api/invoices',
+    {
+      clientName: 'Slow Client',
+      clientWalletAddress: clientKp.publicKey(),
+      projectName: 'Overdue Project',
+      dueDate: '2026-01-01T00:00:00.000Z',
+      lineItems: [{ description: 'Work', quantity: '1', unitPriceUnits: U(50) }],
+      assetCode: 'XLM',
+    },
+    freelancerToken
+  );
+  assert.equal(overdueCreate.status, 201);
+  const overdueId = overdueCreate.data.invoice.id;
+  const overdueSend = await reqJson('POST', `/api/invoices/${overdueId}/send`, {}, freelancerToken);
+  assert.equal(overdueSend.status, 200);
+  const overdueGet = await reqJson('GET', `/api/invoices/${overdueId}`, null, freelancerToken);
+  assert.equal(overdueGet.data.invoice.status, 'OVERDUE');
+  assert.equal(overdueGet.data.invoice.isOverdue, true);
+
+  const cancelCreate = await reqJson(
+    'POST',
+    '/api/invoices',
+    {
+      clientName: 'Cancel Client',
+      projectName: 'Cancel Project',
+      dueDate: future,
+      lineItems: [{ description: 'Work', quantity: '1', unitPriceUnits: U(40) }],
+      assetCode: 'USDC',
+    },
+    freelancerToken
+  );
+  const cancelId = cancelCreate.data.invoice.id;
+  const cancelRes = await reqJson('POST', `/api/invoices/${cancelId}/cancel`, {}, freelancerToken);
+  assert.equal(cancelRes.status, 200);
+  assert.equal(cancelRes.data.invoice.status, 'CANCELLED');
+  const payCancelled = await reqJson(
+    'POST',
+    `/api/invoices/${cancelId}/payments`,
+    { txHash: 'd'.repeat(64) },
+    freelancerToken
+  );
+  assert.equal(payCancelled.status, 409);
+});
+
+test('financial dashboard separates secured, released, expected and invoice metrics', async () => {
+  let overview = await reqJson('GET', '/api/analytics/overview', null, freelancerToken);
+  assert.equal(overview.status, 200);
+  assert.equal(overview.data.metrics.releasedUsdcUnits, '0');
+  assert.equal(overview.data.metrics.securedUsdcUnits, '0');
+  assert.equal(overview.data.metrics.expectedUsdcUnits, U(1000));
+  assert.ok(overview.data.metrics.invoicesPaidCount >= 1);
+  assert.ok(overview.data.metrics.overdueCount >= 1);
+  assert.equal(overview.data.revenueSeries.length, 6);
+  assert.ok(Array.isArray(overview.data.upcomingMilestones));
+  assert.ok(Array.isArray(overview.data.recentTransactions));
+  assert.ok(Array.isArray(overview.data.activeProjects));
+
+  await pool.query(
+    `UPDATE escrows SET status = 'FUNDED', funded_at = NOW(), funded_tx_hash = $1,
+       released_amount_units = $2 WHERE id = $3`,
+    ['e'.repeat(64), U(200), createdEscrow.id]
+  );
+  await pool.query(
+    `INSERT INTO transactions (
+       project_id, escrow_id, tx_hash, tx_type, asset_code, asset_address,
+       amount_units, network, status, confirmed_at
+     ) VALUES ($1, $2, $3, 'RELEASE_MILESTONE', 'USDC', $4, $5, 'TESTNET', 'CONFIRMED', NOW())`,
+    [
+      createdProject.id,
+      createdEscrow.id,
+      'f'.repeat(64),
+      'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC',
+      U(200),
+    ]
+  );
+
+  overview = await reqJson('GET', '/api/analytics/overview', null, freelancerToken);
+  assert.equal(overview.data.metrics.releasedUsdcUnits, U(200));
+  assert.equal(overview.data.metrics.securedUsdcUnits, U(800));
+  assert.notEqual(overview.data.metrics.releasedUsdcUnits, overview.data.metrics.securedUsdcUnits);
+  assert.ok(overview.data.recentTransactions.some((t) => t.tx_hash === 'f'.repeat(64)));
+});
+
+test('Stellar endpoints validate input and protect routes', async () => {
+  const net = await reqJson('GET', '/api/stellar/network');
+  assert.equal(net.status, 200);
+  assert.equal(net.data.network, 'TESTNET');
+
+  const noAuth = await reqJson('POST', '/api/stellar/submit', { signedXdr: 'abc' });
+  assert.equal(noAuth.status, 401);
+
+  const badXdr = await reqJson(
+    'POST',
+    '/api/stellar/submit',
+    { signedXdr: 'not-a-valid-transaction' },
+    freelancerToken
+  );
+  assert.equal(badXdr.status, 400);
+
+  const badHash = await reqJson('GET', '/api/stellar/tx/not-a-hash', null, freelancerToken);
+  assert.equal(badHash.status, 400);
+
+  const link = await reqJson(
+    'POST',
+    '/api/wallets',
+    { publicKey: Keypair.random().publicKey(), network: 'TESTNET' },
+    freelancerToken
+  );
+  assert.equal(link.status, 404);
+});
+
+// ---------------------------------------------------------------------------
+// Employer jobs, submissions/files, revisions, extensions, messaging, review
+// windows and role dashboards
+// ---------------------------------------------------------------------------
+let employerJob;
+let employerMilestone;
+let employerEscrow;
+let uploadedFileId;
+let uploadedFileBytes;
+let postedDeliverable;
+let directConversationId;
+
+test('employer creates a job and freelancer accepts only after escrow is funded', async () => {
+  const jobPayload = {
+    title: 'Employer Funded Design Sprint',
+    description: 'Design and ship the marketing site with escrow protection.',
+    freelancerWalletAddress: freelancerKp.publicKey(),
+    clientName: 'Northstar Employer',
+    assetCode: 'USDC',
+    deadlineAt: '2027-03-01T23:59:59.000Z',
+    terms: {
+      revisionAllowance: 2,
+      reviewPeriodHours: 72,
+      gracePeriodHours: 48,
+      refundRule: 'Refund only on unsubmitted milestones after deadline + grace.',
+      disputeCondition: '48h negotiation then resolver mediation.',
+      handoverRequirement: 'Repository handover after final approval.',
+    },
+    milestones: [
+      {
+        title: 'Homepage delivery',
+        acceptanceCriteria: 'Responsive homepage with copy and assets.',
+        amountUnits: U(600),
+        dueAt: '2027-02-15T23:59:59.000Z',
+      },
+    ],
+  };
+
+  const flCreate = await reqJson('POST', '/api/jobs', jobPayload, freelancerToken);
+  assert.equal(flCreate.status, 403);
+
+  const selfJob = await reqJson(
+    'POST',
+    '/api/jobs',
+    { ...jobPayload, freelancerWalletAddress: clientKp.publicKey() },
+    clientToken
+  );
+  assert.equal(selfJob.status, 400);
+
+  const unknownJob = await reqJson(
+    'POST',
+    '/api/jobs',
+    { ...jobPayload, freelancerWalletAddress: Keypair.random().publicKey() },
+    clientToken
+  );
+  assert.equal(unknownJob.status, 400);
+
+  const created = await reqJson('POST', '/api/jobs', jobPayload, clientToken);
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  employerJob = created.data.job;
+  employerMilestone = employerJob.milestones[0];
+  assert.equal(employerJob.job_origin, 'EMPLOYER_REQUEST');
+  assert.equal(employerJob.status, 'AWAITING_FUNDING');
+  assert.equal(employerJob.freelancer_accepted_at, null);
+  assert.ok(employerJob.latestAgreement.client_accepted_at);
+  assert.equal(employerJob.latestAgreement.freelancer_accepted_at, null);
+
+  const availBefore = await reqJson('GET', '/api/jobs/available', null, freelancerToken);
+  assert.equal(availBefore.status, 200);
+  assert.ok(!availBefore.data.jobs.some((j) => j.id === employerJob.id));
+
+  const acceptUnfunded = await reqJson(
+    'POST',
+    `/api/jobs/${employerJob.id}/accept`,
+    {},
+    freelancerToken
+  );
+  assert.equal(acceptUnfunded.status, 409);
+
+  const escrowRes = await reqJson(
+    'POST',
+    `/api/projects/${employerJob.id}/escrow`,
+    {},
+    clientToken
+  );
+  assert.equal(escrowRes.status, 201, JSON.stringify(escrowRes.data));
+  employerEscrow = escrowRes.data.escrow;
+  assert.equal(employerEscrow.status, 'CREATED');
+
+  const acceptCreated = await reqJson(
+    'POST',
+    `/api/jobs/${employerJob.id}/accept`,
+    {},
+    freelancerToken
+  );
+  assert.equal(acceptCreated.status, 409);
+
+  await pool.query(
+    `UPDATE escrows SET status = 'FUNDED', funded_at = NOW(), funded_tx_hash = $1 WHERE id = $2`,
+    ['9'.repeat(64), employerEscrow.id]
+  );
+  await pool.query(`UPDATE projects SET status = 'FUNDED' WHERE id = $1`, [employerJob.id]);
+  await pool.query(
+    `UPDATE milestones SET status = 'IN_PROGRESS' WHERE project_id = $1 AND milestone_index = 1`,
+    [employerJob.id]
+  );
+
+  const availAfter = await reqJson('GET', '/api/jobs/available', null, freelancerToken);
+  assert.equal(availAfter.status, 200);
+  assert.ok(availAfter.data.jobs.some((j) => j.id === employerJob.id));
+
+  const clientAccept = await reqJson(
+    'POST',
+    `/api/jobs/${employerJob.id}/accept`,
+    {},
+    clientToken
+  );
+  assert.equal(clientAccept.status, 403);
+
+  const strangerKp = Keypair.random();
+  const strangerAuth = await authenticate(strangerKp);
+  assert.equal(strangerAuth.status, 200);
+  const strangerAccept = await reqJson(
+    'POST',
+    `/api/jobs/${employerJob.id}/accept`,
+    {},
+    strangerAuth.data.token
+  );
+  assert.equal(strangerAccept.status, 403);
+
+  const accepted = await reqJson(
+    'POST',
+    `/api/jobs/${employerJob.id}/accept`,
+    {},
+    freelancerToken
+  );
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  assert.ok(accepted.data.job.freelancer_accepted_at);
+  assert.equal(accepted.data.job.latestAgreement.status, 'FINALIZED');
+  assert.ok(accepted.data.job.latestAgreement.freelancer_accepted_at);
+
+  const acceptAgain = await reqJson(
+    'POST',
+    `/api/jobs/${employerJob.id}/accept`,
+    {},
+    freelancerToken
+  );
+  assert.equal(acceptAgain.status, 409);
+
+  const availAccepted = await reqJson('GET', '/api/jobs/available', null, freelancerToken);
+  assert.ok(!availAccepted.data.jobs.some((j) => j.id === employerJob.id));
+});
+
+test('work submission: secure file uploads, validation, history and employer inspection', async () => {
+  uploadedFileBytes = Buffer.from(
+    '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de',
+    'hex'
+  );
+  const upload = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/files`,
+    {
+      filename: 'homepage-proof.png',
+      mimeType: 'image/png',
+      dataBase64: uploadedFileBytes.toString('base64'),
+    },
+    freelancerToken
+  );
+  assert.equal(upload.status, 201, JSON.stringify(upload.data));
+  uploadedFileId = upload.data.file.id;
+  assert.equal(upload.data.file.originalName, 'homepage-proof.png');
+  assert.equal(upload.data.file.sha256.length, 64);
+
+  const htmlUpload = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/files`,
+    {
+      filename: 'payload.html',
+      mimeType: 'text/html',
+      dataBase64: Buffer.from('<script>alert(1)</script>').toString('base64'),
+    },
+    freelancerToken
+  );
+  assert.equal(htmlUpload.status, 400);
+
+  const disguised = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/files`,
+    {
+      filename: 'fake.png',
+      mimeType: 'image/png',
+      dataBase64: Buffer.from('<svg onload=alert(1)>').toString('base64'),
+    },
+    freelancerToken
+  );
+  assert.equal(disguised.status, 400);
+
+  const employerUpload = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/files`,
+    { filename: 'note.txt', dataBase64: Buffer.from('hi').toString('base64') },
+    clientToken
+  );
+  assert.equal(employerUpload.status, 403);
+
+  const strangerKp2 = Keypair.random();
+  const strangerAuth2 = await authenticate(strangerKp2);
+  const strangerUpload = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/files`,
+    { filename: 'note.txt', dataBase64: Buffer.from('hi').toString('base64') },
+    strangerAuth2.data.token
+  );
+  assert.equal(strangerUpload.status, 403);
+
+  const submit = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/submit`,
+    {
+      summary: 'Shipped responsive homepage matching the agreed design.',
+      repoUrl: 'https://github.com/example/homepage',
+      deployUrl: 'https://homepage.example.com',
+      completionNotes: 'Lighthouse score 98. Uses placeholder imagery pending brand assets.',
+      evidenceUrls: ['https://example.com/test-report'],
+      fileIds: [uploadedFileId],
+    },
+    freelancerToken
+  );
+  assert.equal(submit.status, 201, JSON.stringify(submit.data));
+  postedDeliverable = submit.data.deliverable;
+  assert.equal(postedDeliverable.files.length, 1);
+  assert.ok(postedDeliverable.submissionId);
+  assert.ok(submit.data.reviewWindowExpiresAt);
+
+  const projRes = await reqJson('GET', `/api/projects/${employerJob.id}`, null, clientToken);
+  assert.equal(projRes.status, 200);
+  const ms = projRes.data.project.milestones.find((m) => m.id === employerMilestone.id);
+  assert.equal(ms.status, 'SUBMITTED');
+  assert.ok(ms.review_window_expires_at);
+  assert.equal(ms.deliverable.repo_url, 'https://github.com/example/homepage');
+  assert.equal(ms.deliverable.deploy_url, 'https://homepage.example.com');
+  assert.equal(ms.deliverable.files.length, 1);
+  assert.equal(ms.submissions.length, 1);
+
+  const employerSubs = await reqJson(
+    'GET',
+    `/api/projects/${employerJob.id}/submissions`,
+    null,
+    clientToken
+  );
+  assert.equal(employerSubs.status, 200);
+  assert.equal(employerSubs.data.submissions.length, 1);
+  assert.equal(employerSubs.data.submissions[0].files.length, 1);
+
+  const milestoneSubs = await reqJson(
+    'GET',
+    `/api/milestones/${employerMilestone.id}/submissions`,
+    null,
+    freelancerToken
+  );
+  assert.equal(milestoneSubs.status, 200);
+  assert.equal(milestoneSubs.data.submissions.length, 1);
+
+  const strangerSubs = await reqJson(
+    'GET',
+    `/api/projects/${employerJob.id}/submissions`,
+    null,
+    strangerAuth2.data.token
+  );
+  assert.equal(strangerSubs.status, 403);
+
+  const noAuthDownload = await fetch(
+    `${baseUrl}/api/submissions/files/${uploadedFileId}/download`
+  );
+  assert.equal(noAuthDownload.status, 401);
+  const employerDownload = await fetch(
+    `${baseUrl}/api/submissions/files/${uploadedFileId}/download`,
+    { headers: { Authorization: `Bearer ${clientToken}` } }
+  );
+  assert.equal(employerDownload.status, 200);
+  assert.match(employerDownload.headers.get('content-type') || '', /image\/png/);
+  assert.match(employerDownload.headers.get('x-content-type-options') || '', /nosniff/);
+  const downloadedBytes = Buffer.from(await employerDownload.arrayBuffer());
+  assert.equal(downloadedBytes.equals(uploadedFileBytes), true);
+
+  const strangerDownload = await fetch(
+    `${baseUrl}/api/submissions/files/${uploadedFileId}/download`,
+    { headers: { Authorization: `Bearer ${strangerAuth2.data.token}` } }
+  );
+  assert.equal(strangerDownload.status, 403);
+
+  const reusedUpload = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/files`,
+    { filename: 'note.txt', dataBase64: Buffer.from('hello').toString('base64') },
+    freelancerToken
+  );
+  assert.equal(reusedUpload.status, 409);
+});
+
+test('revision requests require an explanation and notify the freelancer', async () => {
+  const tooShort = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/revision`,
+    { reason: 'no' },
+    clientToken
+  );
+  assert.equal(tooShort.status, 400);
+
+  const freelancerTry = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/revision`,
+    { reason: 'Trying to request my own revision' },
+    freelancerToken
+  );
+  assert.equal(freelancerTry.status, 403);
+
+  const revision = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/revision`,
+    { reason: 'Please update the hero copy and add mobile navigation screenshots.' },
+    clientToken
+  );
+  assert.equal(revision.status, 200, JSON.stringify(revision.data));
+  assert.equal(revision.data.milestone.status, 'REVISION_REQUESTED');
+  assert.equal(revision.data.milestone.revisions_used, 1);
+
+  const projRes = await reqJson('GET', `/api/projects/${employerJob.id}`, null, freelancerToken);
+  const ms = projRes.data.project.milestones.find((m) => m.id === employerMilestone.id);
+  assert.equal(ms.revisions.length, 1);
+  assert.match(ms.revisions[0].reason, /hero copy/);
+  assert.equal(ms.deliverable.status, 'REVISION_REQUESTED');
+
+  const notif = await reqJson('GET', '/api/notifications', null, freelancerToken);
+  assert.equal(notif.status, 200);
+  assert.ok(notif.data.notifications.some((n) => n.type === 'REVISION_REQUESTED'));
+
+  const resubmit = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/submit`,
+    {
+      summary: 'Updated hero copy and added mobile navigation screenshots.',
+      deployUrl: 'https://homepage.example.com/v2',
+    },
+    freelancerToken
+  );
+  assert.equal(resubmit.status, 201, JSON.stringify(resubmit.data));
+  const history = await reqJson(
+    'GET',
+    `/api/milestones/${employerMilestone.id}/submissions`,
+    null,
+    clientToken
+  );
+  assert.equal(history.data.submissions.length, 2);
+});
+
+test('deadline extensions require mutual agreement and never change the deadline unilaterally', async () => {
+  // Contract extend_deadline is allowed while the milestone is Pending/RevisionRequested.
+  const revisionForExtension = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/revision`,
+    { reason: 'One more pass needed before we discuss a deadline extension.' },
+    clientToken
+  );
+  assert.equal(revisionForExtension.status, 200, JSON.stringify(revisionForExtension.data));
+
+  const futureDeadline = '2027-03-20T23:59:59.000Z';
+  const earliest = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/extensions`,
+    { newDeadlineAt: '2027-01-01T00:00:00.000Z', reason: 'Too early attempt' },
+    clientToken
+  );
+  assert.equal(earliest.status, 400);
+
+  const strangerKp = Keypair.random();
+  const strangerAuth = await authenticate(strangerKp);
+  const strangerPropose = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/extensions`,
+    { newDeadlineAt: futureDeadline, reason: 'Unauthorized extension attempt' },
+    strangerAuth.data.token
+  );
+  assert.equal(strangerPropose.status, 403);
+
+  const proposal = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/extensions`,
+    { newDeadlineAt: futureDeadline, reason: 'Scope grew after stakeholder review.' },
+    clientToken
+  );
+  assert.equal(proposal.status, 201, JSON.stringify(proposal.data));
+  const extId = proposal.data.extension.id;
+  assert.equal(proposal.data.extension.status, 'PENDING');
+  assert.ok(proposal.data.extension.client_accepted_at);
+  assert.equal(proposal.data.extension.freelancer_accepted_at, null);
+
+  const dupProposal = await reqJson(
+    'POST',
+    `/api/milestones/${employerMilestone.id}/extensions`,
+    { newDeadlineAt: '2027-03-25T23:59:59.000Z', reason: 'Second overlapping proposal' },
+    freelancerToken
+  );
+  assert.equal(dupProposal.status, 409);
+
+  const selfAccept = await reqJson(
+    'POST',
+    `/api/extensions/${extId}/respond`,
+    { accept: true },
+    clientToken
+  );
+  assert.equal(selfAccept.status, 403);
+
+  const strangerView = await reqJson('GET', `/api/extensions/${extId}`, null, strangerAuth.data.token);
+  assert.equal(strangerView.status, 403);
+  const strangerRespond = await reqJson(
+    'POST',
+    `/api/extensions/${extId}/respond`,
+    { accept: true },
+    strangerAuth.data.token
+  );
+  assert.equal(strangerRespond.status, 403);
+
+  const before = await reqJson('GET', `/api/projects/${employerJob.id}`, null, clientToken);
+  const msBefore = before.data.project.milestones.find((m) => m.id === employerMilestone.id);
+  assert.equal(new Date(msBefore.due_at).toISOString(), '2027-02-15T23:59:59.000Z');
+
+  const accept = await reqJson(
+    'POST',
+    `/api/extensions/${extId}/respond`,
+    { accept: true },
+    freelancerToken
+  );
+  assert.equal(accept.status, 200);
+  assert.equal(accept.data.extension.status, 'AGREED');
+  assert.ok(accept.data.extension.freelancer_accepted_at);
+  assert.ok(accept.data.extension.client_accepted_at);
+
+  const after = await reqJson('GET', `/api/projects/${employerJob.id}`, null, clientToken);
+  const msAfter = after.data.project.milestones.find((m) => m.id === employerMilestone.id);
+  assert.equal(new Date(msAfter.due_at).toISOString(), '2027-02-15T23:59:59.000Z');
+
+  const prepare = await reqJson('POST', `/api/extensions/${extId}/prepare`, {}, clientToken);
+  assert.equal(prepare.status, 503);
+
+  const duplicateRespond = await reqJson(
+    'POST',
+    `/api/extensions/${extId}/respond`,
+    { accept: true },
+    freelancerToken
+  );
+  assert.equal(duplicateRespond.status, 409);
+});
+
+test('general messaging: one conversation per pair, authorization and unread indicators', async () => {
+  const conv1 = await reqJson(
+    'POST',
+    '/api/conversations',
+    { projectId: employerJob.id },
+    freelancerToken
+  );
+  assert.equal(conv1.status, 200, JSON.stringify(conv1.data));
+  directConversationId = conv1.data.conversation.id;
+
+  const conv2 = await reqJson(
+    'POST',
+    '/api/conversations',
+    { projectId: employerJob.id },
+    clientToken
+  );
+  assert.equal(conv2.status, 200);
+  assert.equal(conv2.data.conversation.id, directConversationId);
+
+  const samePairProject = await reqJson(
+    'POST',
+    '/api/projects',
+    {
+      title: 'Second project same pair',
+      description: 'Confirms general messaging is per pair, not per job.',
+      clientName: 'Northstar Employer',
+      clientWalletAddress: clientKp.publicKey(),
+      assetCode: 'USDC',
+      deadlineAt: '2027-04-01T23:59:59.000Z',
+      terms: {
+        revisionAllowance: 2,
+        reviewPeriodHours: 72,
+        gracePeriodHours: 48,
+        refundRule: 'Standard deadline plus grace refund rule.',
+        disputeCondition: '48h negotiation then resolver mediation.',
+        handoverRequirement: 'Repo handover after approval.',
+      },
+      milestones: [
+        {
+          title: 'Small follow-up',
+          acceptanceCriteria: 'Follow-up task.',
+          amountUnits: U(100),
+          dueAt: '2027-03-25T23:59:59.000Z',
+        },
+      ],
+    },
+    freelancerToken
+  );
+  assert.equal(samePairProject.status, 201, JSON.stringify(samePairProject.data));
+  const conv3 = await reqJson(
+    'POST',
+    '/api/conversations',
+    { projectId: samePairProject.data.project.id },
+    freelancerToken
+  );
+  assert.equal(conv3.status, 200);
+  assert.equal(conv3.data.conversation.id, directConversationId);
+
+  const emptyMsg = await reqJson(
+    'POST',
+    `/api/conversations/${directConversationId}/messages`,
+    { body: '   ' },
+    freelancerToken
+  );
+  assert.equal(emptyMsg.status, 400);
+
+  const send1 = await reqJson(
+    'POST',
+    `/api/conversations/${directConversationId}/messages`,
+    { body: 'Hello! Sharing the submission notes for the homepage milestone.' },
+    freelancerToken
+  );
+  assert.equal(send1.status, 201, JSON.stringify(send1.data));
+
+  const listClient = await reqJson('GET', '/api/conversations', null, clientToken);
+  assert.equal(listClient.status, 200);
+  const clientConv = listClient.data.conversations.find((c) => c.id === directConversationId);
+  assert.equal(clientConv.unreadCount, 1);
+  assert.ok(clientConv.other.wallet);
+
+  const readThread = await reqJson(
+    'GET',
+    `/api/conversations/${directConversationId}/messages`,
+    null,
+    clientToken
+  );
+  assert.equal(readThread.status, 200);
+  assert.equal(readThread.data.messages.length, 1);
+
+  const listClientAfter = await reqJson('GET', '/api/conversations', null, clientToken);
+  assert.equal(
+    listClientAfter.data.conversations.find((c) => c.id === directConversationId).unreadCount,
+    0
+  );
+
+  const reply = await reqJson(
+    'POST',
+    `/api/conversations/${directConversationId}/messages`,
+    { body: 'Thanks — reviewing now and will approve or request a revision.' },
+    clientToken
+  );
+  assert.equal(reply.status, 201);
+
+  const listFreelancer = await reqJson('GET', '/api/conversations', null, freelancerToken);
+  assert.equal(
+    listFreelancer.data.conversations.find((c) => c.id === directConversationId).unreadCount,
+    1
+  );
+
+  const strangerKp = Keypair.random();
+  const strangerAuth = await authenticate(strangerKp);
+  const strangerRead = await reqJson(
+    'GET',
+    `/api/conversations/${directConversationId}/messages`,
+    null,
+    strangerAuth.data.token
+  );
+  assert.equal(strangerRead.status, 403);
+  const strangerSend = await reqJson(
+    'POST',
+    `/api/conversations/${directConversationId}/messages`,
+    { body: 'Sneaky message' },
+    strangerAuth.data.token
+  );
+  assert.equal(strangerSend.status, 403);
+  const noAuthList = await reqJson('GET', '/api/conversations');
+  assert.equal(noAuthList.status, 401);
+
+  const notif = await reqJson('GET', '/api/notifications', null, clientToken);
+  assert.ok(notif.data.notifications.some((n) => n.type === 'NEW_MESSAGE'));
+});
+
+test('review window expiry notifies both parties without auto-paying or refunding', async () => {
+  await pool.query(
+    `UPDATE milestones
+     SET status = 'SUBMITTED', submitted_at = NOW(),
+         review_window_expires_at = NOW() - INTERVAL '1 hour',
+         review_window_notified_at = NULL
+     WHERE id = $1`,
+    [employerMilestone.id]
+  );
+
+  const list = await reqJson('GET', '/api/projects', null, freelancerToken);
+  assert.equal(list.status, 200);
+  const job = list.data.projects.find((p) => p.id === employerJob.id);
+  const ms = job.milestones.find((m) => m.id === employerMilestone.id);
+  assert.equal(ms.status, 'SUBMITTED');
+  assert.equal(ms.reviewWindowExpired, true);
+
+  const flNotif = await reqJson('GET', '/api/notifications', null, freelancerToken);
+  const flExpired = flNotif.data.notifications.filter((n) => n.type === 'REVIEW_WINDOW_EXPIRED');
+  assert.ok(flExpired.length >= 1);
+  assert.match(flExpired[0].body, /Escrow stays locked/i);
+
+  const clNotif = await reqJson('GET', '/api/notifications', null, clientToken);
+  assert.ok(clNotif.data.notifications.some((n) => n.type === 'REVIEW_WINDOW_EXPIRED'));
+
+  const escrowDb = await pool.query('SELECT * FROM escrows WHERE id = $1', [employerEscrow.id]);
+  assert.ok(['FUNDED', 'IN_PROGRESS'].includes(escrowDb.rows[0].status));
+  assert.equal(BigInt(escrowDb.rows[0].released_amount_units), 0n);
+  assert.equal(BigInt(escrowDb.rows[0].refunded_amount_units), 0n);
+  const txDb = await pool.query(
+    `SELECT COUNT(*)::int AS count FROM transactions WHERE project_id = $1`,
+    [employerJob.id]
+  );
+  assert.equal(txDb.rows[0].count, 0);
+
+  await reqJson('GET', '/api/projects', null, freelancerToken);
+  const flNotifAgain = await reqJson('GET', '/api/notifications', null, freelancerToken);
+  const flExpiredAgain = flNotifAgain.data.notifications.filter(
+    (n) => n.type === 'REVIEW_WINDOW_EXPIRED'
+  );
+  assert.equal(flExpiredAgain.length, flExpired.length);
+
+  const employerDash = await reqJson('GET', '/api/dashboard', null, clientToken);
+  assert.equal(employerDash.status, 200);
+  assert.equal(employerDash.data.role, 'employer');
+  assert.ok(employerDash.data.metrics.totalJobs >= 1);
+  assert.ok(employerDash.data.metrics.pendingReviews >= 1);
+  assert.ok(BigInt(employerDash.data.fundedEscrow.usdcUnits) > 0n);
+  assert.ok(Array.isArray(employerDash.data.upcomingDeadlines));
+  assert.ok(Array.isArray(employerDash.data.recentNotifications));
+
+  const freelancerDash = await reqJson('GET', '/api/dashboard', null, freelancerToken);
+  assert.equal(freelancerDash.status, 200);
+  assert.equal(freelancerDash.data.role, 'freelancer');
+  assert.ok(freelancerDash.data.metrics.acceptedProjects >= 2);
+  assert.ok(freelancerDash.data.metrics.activeProjects >= 1);
+  assert.ok(Array.isArray(freelancerDash.data.recentMessages));
+
+  const target = clNotif.data.notifications.find((n) => n.type === 'REVIEW_WINDOW_EXPIRED');
+  assert.ok(target);
+  const strangerKp = Keypair.random();
+  const strangerAuth = await authenticate(strangerKp);
+  const forbiddenRead = await reqJson(
+    'POST',
+    `/api/notifications/${target.id}/read`,
+    {},
+    strangerAuth.data.token
+  );
+  assert.equal(forbiddenRead.status, 404);
+  const markRead = await reqJson(
+    'POST',
+    `/api/notifications/${target.id}/read`,
+    {},
+    clientToken
+  );
+  assert.equal(markRead.status, 200);
+  assert.ok(markRead.data.notification.read_at);
+  const markAll = await reqJson('POST', '/api/notifications/read-all', {}, clientToken);
+  assert.equal(markAll.status, 200);
+  const afterRead = await reqJson('GET', '/api/notifications', null, clientToken);
+  assert.equal(afterRead.data.unreadCount, 0);
 });

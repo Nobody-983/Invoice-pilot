@@ -1,73 +1,79 @@
 import { Router } from 'express';
-import bcrypt from 'bcryptjs';
+import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { query } from '../db/pool.js';
-import { requireAuth, signToken } from '../middleware/auth.js';
+import { requireAuth } from '../middleware/auth.js';
 import { AppError, validateBody } from '../middleware/errorHandler.js';
+import {
+  issueChallenge,
+  verifyChallengeAndCreateSession,
+  normalizeWalletAddress,
+} from '../services/authService.js';
 
 const router = Router();
 
-const registerSchema = z.object({
-  name: z.string().min(2).max(120),
-  email: z.string().email().max(255),
-  password: z.string().min(8).max(128),
-  role: z.enum(['freelancer', 'client']).default('freelancer'),
-  company: z.string().max(160).optional(),
+const authLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many authentication attempts. Please wait and try again.' },
 });
 
-const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1),
+const challengeSchema = z.object({
+  walletAddress: z.string().min(56).max(64),
 });
 
-router.post('/register', validateBody(registerSchema), async (req, res, next) => {
+const verifySchema = z.object({
+  walletAddress: z.string().min(56).max(64),
+  signedChallenge: z.string().min(100).max(100000),
+  networkPassphrase: z.string().max(160).optional(),
+});
+
+const profileSchema = z.object({
+  username: z.string().min(2).max(60).nullable().optional(),
+  avatarUrl: z.string().url().max(500).nullable().optional(),
+  role: z.enum(['freelancer', 'client']).optional(),
+  company: z.string().max(160).nullable().optional(),
+});
+
+/**
+ * POST /api/auth/challenge
+ * Step 1 of SEP-10 style authentication: requests a single-use, short-lived
+ * challenge transaction for a Stellar public key. No email, no password.
+ */
+router.post('/challenge', authLimiter, validateBody(challengeSchema), async (req, res, next) => {
   try {
-    const { name, email, password, role, company } = req.validatedBody;
-    const normalizedEmail = email.trim().toLowerCase();
-
-    const existing = await query('SELECT id FROM users WHERE email = $1', [normalizedEmail]);
-    if (existing.rows.length > 0) {
-      throw new AppError(409, 'Email is already registered');
-    }
-
-    const passwordHash = await bcrypt.hash(password, 10);
-    const { rows } = await query(
-      `INSERT INTO users (name, email, password_hash, role, company)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, name, email, role, company, created_at`,
-      [name.trim(), normalizedEmail, passwordHash, role, company || null]
-    );
-
-    const user = rows[0];
-    const token = signToken(user);
-    res.status(201).json({ token, user });
+    const walletAddress = normalizeWalletAddress(req.validatedBody.walletAddress);
+    const issued = await issueChallenge(walletAddress);
+    res.json(issued);
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/login', validateBody(loginSchema), async (req, res, next) => {
+/**
+ * POST /api/auth/verify
+ * Step 2: verifies the SEP-10 challenge transaction signatures against the
+ * configured network + server account, enforces expiry/single-use, then
+ * creates or retrieves the wallet-identified user and issues a session JWT.
+ */
+router.post('/verify', authLimiter, validateBody(verifySchema), async (req, res, next) => {
   try {
-    const { email, password } = req.validatedBody;
-    const normalizedEmail = email.trim().toLowerCase();
+    const result = await verifyChallengeAndCreateSession(req.validatedBody);
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
 
-    const { rows } = await query(
-      'SELECT id, name, email, password_hash, role, company FROM users WHERE email = $1',
-      [normalizedEmail]
+router.post('/logout', requireAuth, async (req, res, next) => {
+  try {
+    await query(
+      'UPDATE auth_sessions SET revoked_at = NOW() WHERE jti = $1 AND user_id = $2',
+      [req.session.jti, req.user.id]
     );
-    if (!rows.length) {
-      throw new AppError(401, 'Invalid email or password');
-    }
-
-    const user = rows[0];
-    const valid = await bcrypt.compare(password, user.password_hash);
-    if (!valid) {
-      throw new AppError(401, 'Invalid email or password');
-    }
-
-    const token = signToken(user);
-    const { password_hash: _, ...safeUser } = user;
-    res.json({ token, user: safeUser });
+    res.json({ loggedOut: true });
   } catch (err) {
     next(err);
   }
@@ -80,6 +86,47 @@ router.get('/me', requireAuth, async (req, res, next) => {
       [req.user.id]
     );
     res.json({ user: req.user, wallets: walletsRes.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch('/profile', requireAuth, validateBody(profileSchema), async (req, res, next) => {
+  try {
+    const { username, avatarUrl, role, company } = req.validatedBody;
+    const fields = [];
+    const params = [];
+    const set = (col, val) => {
+      params.push(val);
+      fields.push(`${col} = $${params.length}`);
+    };
+
+    if (username !== undefined) {
+      set('username', username ? username.trim() : null);
+    }
+    if (avatarUrl !== undefined) set('avatar_url', avatarUrl);
+    if (role !== undefined) set('role', role);
+    if (company !== undefined) set('company', company);
+
+    if (!fields.length) {
+      throw new AppError(400, 'No profile changes supplied');
+    }
+
+    params.push(req.user.id);
+    try {
+      const { rows } = await query(
+        `UPDATE users SET ${fields.join(', ')}, updated_at = NOW()
+         WHERE id = $${params.length}
+         RETURNING id, wallet_address, username, avatar_url, role, company, created_at, updated_at`,
+        params
+      );
+      res.json({ user: rows[0] });
+    } catch (err) {
+      if (err?.code === '23505') {
+        throw new AppError(409, 'That username is already taken');
+      }
+      throw err;
+    }
   } catch (err) {
     next(err);
   }

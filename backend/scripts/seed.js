@@ -1,45 +1,70 @@
-import bcrypt from 'bcryptjs';
+import { Keypair } from '@stellar/stellar-sdk';
 import { pool, withTransaction } from '../src/db/pool.js';
 import { config } from '../src/config/env.js';
 import { canonicalSha256 } from '../src/utils/crypto.js';
 
 const U = (dollars) => (BigInt(dollars) * 10_000_000n).toString();
 
-async function seed() {
-  const passwordHash = await bcrypt.hash('DemoPass123!', 10);
+function lineItemsFor(title, amountUnits) {
+  return JSON.stringify([
+    {
+      description: title,
+      quantity: '1',
+      unitPriceUnits: amountUnits,
+      lineTotalUnits: amountUnits,
+    },
+  ]);
+}
 
+async function seed() {
   await withTransaction(async (client) => {
-    // Skip if already seeded
     const existing = await client.query(
-      "SELECT id FROM users WHERE email = 'elena@vance.studio'"
+      'SELECT id FROM projects WHERE is_demo = TRUE LIMIT 1'
     );
     if (existing.rows.length > 0) {
       console.log('Demo seed data already present. Skipping.');
       return;
     }
 
+    const freelancerWallet = Keypair.random().publicKey();
+    const clientWallet = Keypair.random().publicKey();
+    const resolverWallet = Keypair.random().publicKey();
+
     const freelancerRes = await client.query(
-      `INSERT INTO users (name, email, password_hash, role, company)
-       VALUES ('Elena Vance', 'elena@vance.studio', $1, 'freelancer', 'Vance Studio')
+      `INSERT INTO users (wallet_address, username, role, company)
+       VALUES ($1, 'elena', 'freelancer', 'Vance Studio')
        RETURNING id`,
-      [passwordHash]
+      [freelancerWallet]
     );
     const clientRes = await client.query(
-      `INSERT INTO users (name, email, password_hash, role, company)
-       VALUES ('Marcus Chen', 'marcus@northstarlabs.io', $1, 'client', 'Northstar Labs')
+      `INSERT INTO users (wallet_address, username, role, company)
+       VALUES ($1, 'marcus', 'client', 'Northstar Labs')
        RETURNING id`,
-      [passwordHash]
+      [clientWallet]
     );
     const resolverRes = await client.query(
-      `INSERT INTO users (name, email, password_hash, role, company)
-       VALUES ('InvoicePilot Resolver', 'resolver@invoicepilot.io', $1, 'resolver', 'InvoicePilot Mediation')
+      `INSERT INTO users (wallet_address, username, role, company)
+       VALUES ($1, 'resolver', 'resolver', 'InvoicePilot Mediation')
        RETURNING id`,
-      [passwordHash]
+      [resolverWallet]
     );
 
     const freelancerId = freelancerRes.rows[0].id;
     const clientId = clientRes.rows[0].id;
     const resolverId = resolverRes.rows[0].id;
+
+    for (const [userId, wallet] of [
+      [freelancerId, freelancerWallet],
+      [clientId, clientWallet],
+      [resolverId, resolverWallet],
+    ]) {
+      await client.query(
+        `INSERT INTO wallets (user_id, public_key, network, provider, is_primary, verified_at)
+         VALUES ($1, $2, 'TESTNET', 'Seed', TRUE, NOW())
+         ON CONFLICT (user_id, public_key, network) DO NOTHING`,
+        [userId, wallet]
+      );
+    }
 
     // Seed Project 1 (Atlas Treasury Dashboard v2 - IN_PROGRESS, MS1 released, MS2 submitted)
     const atlasTerms = {
@@ -55,15 +80,15 @@ async function seed() {
 
     const p1Res = await client.query(
       `INSERT INTO projects (
-        title, description, freelancer_id, client_id, client_name, client_email,
+        title, description, freelancer_id, client_id, client_name, client_wallet_address,
         asset_code, asset_address, network, total_amount_units, status, deadline_at, is_demo
       ) VALUES (
         'Atlas Treasury Dashboard v2',
         'Multi-currency treasury console with cashflow forecasting and Stellar audit logs.',
-        $1, $2, 'Northstar Labs', 'marcus@northstarlabs.io',
-        'USDC', $3, 'TESTNET', $4, 'IN_PROGRESS', '2027-01-15T23:59:59Z', TRUE
+        $1, $2, 'Northstar Labs', $3,
+        'USDC', $4, 'TESTNET', $5, 'IN_PROGRESS', '2027-01-15T23:59:59Z', TRUE
       ) RETURNING id`,
-      [freelancerId, clientId, config.stellar.usdcSacAddress, U(4800)]
+      [freelancerId, clientId, clientWallet, config.stellar.usdcSacAddress, U(4800)]
     );
     const p1Id = p1Res.rows[0].id;
 
@@ -131,29 +156,97 @@ async function seed() {
       [p1Id, esc1Id, ms1Res.rows[0].id, config.stellar.usdcSacAddress, U(1000)]
     );
 
+    const inv1Res = await client.query(
+      `INSERT INTO invoices (
+        invoice_number, project_id, milestone_id, freelancer_id, client_id, client_name,
+        project_title, milestone_title, asset_code, subtotal_units, discount_units, tax_bps,
+        tax_units, total_units, description, line_items, status, issued_at, due_at, paid_at,
+        tx_hash, freelancer_wallet, client_wallet, payment_instructions, is_demo
+      ) VALUES (
+        'IP-2026-001', $1, $2, $3, $4, 'Northstar Labs',
+        'Atlas Treasury Dashboard v2', 'System Architecture & Design Tokens', 'USDC', $5, 0, 0,
+        0, $5, 'Design system and API contract for Atlas Treasury Dashboard.', $6, 'PAID',
+        NOW() - INTERVAL '12 days', NOW() - INTERVAL '9 days', NOW() - INTERVAL '11 days',
+        'demo_seed_tx_atlas_ms1_release_0002', $7, $8, 'Paid via milestone release on Stellar Testnet.', TRUE
+      ) RETURNING id`,
+      [
+        p1Id,
+        ms1Res.rows[0].id,
+        freelancerId,
+        clientId,
+        U(1000),
+        lineItemsFor('System Architecture & Design Tokens', U(1000)),
+        freelancerWallet,
+        clientWallet,
+      ]
+    );
+
     await client.query(
       `INSERT INTO invoices (
         invoice_number, project_id, milestone_id, freelancer_id, client_id, client_name,
-        project_title, milestone_title, asset_code, amount_units, status, issued_at, due_at, paid_at, tx_hash, is_demo
-      ) VALUES
-      ('IP-2026-001', $1, $2, $3, $4, 'Northstar Labs', 'Atlas Treasury Dashboard v2', 'System Architecture & Design Tokens', 'USDC', $5, 'PAID', NOW() - INTERVAL '12 days', NOW() - INTERVAL '9 days', NOW() - INTERVAL '11 days', 'demo_seed_tx_atlas_ms1_release_0002', TRUE),
-      ('IP-2026-002', $1, $6, $3, $4, 'Northstar Labs', 'Atlas Treasury Dashboard v2', 'Core Ledger & Role Permissions UI', 'USDC', $7, 'AWAITING_APPROVAL', NOW() - INTERVAL '1 day', NOW() + INTERVAL '2 days', NULL, NULL, TRUE),
-      ('IP-2026-004', NULL, NULL, $3, $4, 'Boreal Analytics', 'Boreal Analytics Retainer', 'November Metric Pipeline', 'USDC', $8, 'OVERDUE', NOW() - INTERVAL '27 days', NOW() - INTERVAL '12 days', NULL, NULL, TRUE)`,
-      [p1Id, ms1Res.rows[0].id, freelancerId, clientId, U(1000), ms2Res.rows[0].id, U(1400), U(950)]
+        project_title, milestone_title, asset_code, subtotal_units, discount_units, tax_bps,
+        tax_units, total_units, description, line_items, status, issued_at, due_at,
+        freelancer_wallet, client_wallet, payment_instructions, is_demo
+      ) VALUES (
+        'IP-2026-002', $1, $2, $3, $4, 'Northstar Labs',
+        'Atlas Treasury Dashboard v2', 'Core Ledger & Role Permissions UI', 'USDC', $5, 0, 0,
+        0, $5, 'Interactive ledger table, filters, CSV export, and RBAC guards.', $6, 'SENT',
+        NOW() - INTERVAL '1 day', NOW() + INTERVAL '2 days',
+        $7, $8, 'Send USDC on Stellar Testnet with memo IP-2026-002.', TRUE
+      )`,
+      [
+        p1Id,
+        ms2Res.rows[0].id,
+        freelancerId,
+        clientId,
+        U(1400),
+        lineItemsFor('Core Ledger & Role Permissions UI', U(1400)),
+        freelancerWallet,
+        clientWallet,
+      ]
+    );
+
+    const inv4Res = await client.query(
+      `INSERT INTO invoices (
+        invoice_number, freelancer_id, client_id, client_name, project_title, milestone_title,
+        asset_code, subtotal_units, discount_units, tax_bps, tax_units, total_units,
+        description, line_items, status, issued_at, due_at, freelancer_wallet, client_wallet,
+        payment_instructions, is_demo
+      ) VALUES (
+        'IP-2026-004', $1, $2, 'Boreal Analytics', 'Boreal Analytics Retainer', 'November Metric Pipeline',
+        'USDC', $3, 0, 0, 0, $3, 'Monthly analytics pipeline maintenance retainer.', $4,
+        'OVERDUE', NOW() - INTERVAL '27 days', NOW() - INTERVAL '12 days', $5, $6,
+        'Send USDC on Stellar Testnet with memo IP-2026-004.', TRUE
+      ) RETURNING id`,
+      [
+        freelancerId,
+        clientId,
+        U(950),
+        lineItemsFor('November Metric Pipeline', U(950)),
+        freelancerWallet,
+        clientWallet,
+      ]
+    );
+
+    await client.query(
+      `INSERT INTO invoice_payments (
+        invoice_id, amount_units, asset_code, tx_hash, payer_wallet, status, ledger, paid_at
+      ) VALUES ($1, $2, 'USDC', 'demo_seed_tx_atlas_ms1_release_0002', $3, 'CONFIRMED', 100, NOW() - INTERVAL '11 days')`,
+      [inv1Res.rows[0].id, U(1000), clientWallet]
     );
 
     // Seed Project 2 (Disputed Solstice project)
     const p2Res = await client.query(
       `INSERT INTO projects (
-        title, description, freelancer_id, client_id, client_name, client_email,
+        title, description, freelancer_id, client_id, client_name, client_wallet_address,
         asset_code, asset_address, network, total_amount_units, status, deadline_at, is_demo
       ) VALUES (
         'Solstice Brand & WebGL Launchpad',
         'Interactive launch site with 3D showcase and CMS templates.',
-        $1, $2, 'Solstice AI', 'marcus@northstarlabs.io',
-        'USDC', $3, 'TESTNET', $4, 'DISPUTED', '2026-12-28T23:59:59Z', TRUE
+        $1, $2, 'Solstice AI', $3,
+        'USDC', $4, 'TESTNET', $5, 'DISPUTED', '2026-12-28T23:59:59Z', TRUE
       ) RETURNING id`,
-      [freelancerId, clientId, config.stellar.usdcSacAddress, U(3200)]
+      [freelancerId, clientId, clientWallet, config.stellar.usdcSacAddress, U(3200)]
     );
     const p2Id = p2Res.rows[0].id;
     const solHash = canonicalSha256({ title: 'Solstice Brand & WebGL Launchpad' });
@@ -221,7 +314,9 @@ async function seed() {
       ]
     );
 
-    console.log('Seeded InvoicePilot demo accounts and records successfully (is_demo = TRUE).');
+    console.log(
+      `Seeded InvoicePilot demo users and records (is_demo = TRUE). Invoice ${inv4Res.rows[0].id} overdue.`
+    );
   });
 
   await pool.end();

@@ -4,12 +4,19 @@ import { fileURLToPath } from 'url';
 import { pool } from '../src/db/pool.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const migrationPath = path.resolve(__dirname, '../../database/migrations/001_initial_schema.sql');
+const migrationsDir = path.resolve(__dirname, '../../database/migrations');
 
 async function run() {
-  const sql = fs.readFileSync(migrationPath, 'utf8');
-  await pool.query(sql);
-  console.log('Migration 001_initial_schema.sql applied successfully.');
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
+
+  for (const file of files) {
+    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+    await pool.query(sql);
+    console.log(`Migration ${file} applied successfully.`);
+  }
   await pool.end();
 }
 

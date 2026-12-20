@@ -24,7 +24,8 @@ async function assertProjectParticipant(projectId, user) {
   if (!rows.length) throw new AppError(404, 'Project not found');
   const p = rows[0];
   const isFreelancer = p.freelancer_id === user.id;
-  const isClient = p.client_id === user.id || p.client_email === user.email;
+  const isClient =
+    p.client_id === user.id || p.client_wallet_address === user.wallet_address;
   if (!isFreelancer && !isClient) {
     throw new AppError(403, 'Not authorized for this project agreement');
   }
@@ -119,7 +120,7 @@ router.post('/agreements/:id/accept', requireAuth, async (req, res, next) => {
     const { project, isFreelancer, isClient } = await assertProjectParticipant(ag.project_id, req.user);
 
     const updated = await withTransaction(async (client) => {
-      // Link client_id if client accepted via email match
+      // Link client_id if the client wallet accepted
       if (isClient && !project.client_id) {
         await client.query('UPDATE projects SET client_id = $1 WHERE id = $2', [
           req.user.id,
