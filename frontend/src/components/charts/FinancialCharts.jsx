@@ -1,4 +1,12 @@
 import React, { useState } from 'react';
+import { motion } from 'framer-motion';
+
+const prefersReducedMotion = typeof window !== 'undefined'
+  && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const barTransition = prefersReducedMotion
+  ? { duration: 0.15 }
+  : { type: 'spring', stiffness: 280, damping: 28, mass: 0.8 };
 
 export function RevenueTrendChart({ data = [] }) {
   const [hoverIdx, setHoverIdx] = useState(null);
@@ -35,11 +43,11 @@ export function RevenueTrendChart({ data = [] }) {
         <div className="flex items-center gap-4 text-xs text-slate-300">
           <span className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
-            Released Revenue
+            Released to freelancer
           </span>
           <span className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-sky-400" />
-            Secured in Escrow
+            Escrow funding inflow
           </span>
         </div>
         {hoverIdx !== null && data[hoverIdx] && (
@@ -49,7 +57,7 @@ export function RevenueTrendChart({ data = [] }) {
               Released: ${data[hoverIdx].released.toLocaleString()}
             </span>
             <span className="text-sky-400">
-              Secured: ${data[hoverIdx].secured.toLocaleString()}
+              Funded: ${data[hoverIdx].secured.toLocaleString()}
             </span>
           </div>
         )}
@@ -178,11 +186,13 @@ export function MilestoneProgressBar({ milestones = [] }) {
         {milestones.map((m) => {
           const pct = (Number(BigInt(m.amount)) / total) * 100;
           return (
-            <div
+            <motion.div
               key={m.id}
-              style={{ width: `${pct}%` }}
+              style={{ width: 0 }}
+              animate={{ width: `${pct}%` }}
+              transition={barTransition}
               title={`${m.title}: ${m.status}`}
-              className={`${colorFor(m.status)} h-full first:rounded-l-full last:rounded-r-full transition-all duration-300 border-r border-obsidian-950 last:border-r-0`}
+              className={`${colorFor(m.status)} h-full first:rounded-l-full last:rounded-r-full border-r border-obsidian-950 last:border-r-0`}
             />
           );
         })}

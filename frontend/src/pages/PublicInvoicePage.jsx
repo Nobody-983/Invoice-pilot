@@ -1,0 +1,128 @@
+import React, { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ShieldCheck, Download, AlertTriangle, Loader2, ExternalLink, Lock } from 'lucide-react';
+import { api } from '../services/api';
+import InvoiceDocument from '../components/invoice/InvoiceDocument';
+import { Button } from '../components/ui/Primitives';
+
+export default function PublicInvoicePage() {
+  const { token } = useParams();
+  const [invoice, setInvoice] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    api
+      .getSharedInvoice(token)
+      .then((res) => {
+        if (active) setInvoice(res.invoice);
+      })
+      .catch((err) => {
+        if (active) {
+          setError(
+            err?.response?.data?.error ||
+              'This invoice link is invalid, expired or not yet issued.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  const downloadPdf = async () => {
+    setDownloading(true);
+    try {
+      const blob = await api.getSharedInvoicePdfBlob(token);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${invoice?.invoiceNumber || 'invoice'}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-obsidian-950 text-slate-100">
+      <header className="sticky top-0 z-30 border-b border-slate-800/70 bg-obsidian-950/85 backdrop-blur-xl">
+        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6">
+          <Link to="/" className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-sky-500 text-slate-950">
+              <ShieldCheck className="h-[18px] w-[18px]" />
+            </div>
+            <div>
+              <span className="font-display text-[15px] font-bold tracking-tight text-white">
+                InvoicePilot
+              </span>
+              <span className="block font-mono text-[9px] uppercase tracking-[0.16em] text-emerald-400">
+                Secure invoice share
+              </span>
+            </div>
+          </Link>
+          {invoice && (
+            <Button variant="secondary" size="sm" loading={downloading} onClick={downloadPdf}>
+              <Download className="h-3.5 w-3.5" /> Download PDF
+            </Button>
+          )}
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6 sm:py-10">
+        {loading ? (
+          <div className="flex flex-col items-center justify-center py-24">
+            <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
+            <p className="mt-3 text-sm text-slate-400">Loading shared invoice…</p>
+          </div>
+        ) : error ? (
+          <div className="glass-panel mx-auto max-w-md rounded-2xl p-8 text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-rose-500/30 bg-rose-500/10 text-rose-400">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <h1 className="mt-4 font-display text-lg font-bold text-white">
+              Invoice unavailable
+            </h1>
+            <p className="mt-2 text-sm leading-relaxed text-slate-400">{error}</p>
+            <Link to="/" className="mt-5 inline-block">
+              <Button variant="secondary" size="sm">
+                Back to InvoicePilot
+              </Button>
+            </Link>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-500/20 bg-sky-500/[0.05] px-4 py-3 text-xs text-sky-200/90">
+              <span className="inline-flex items-center gap-2">
+                <Lock className="h-3.5 w-3.5" />
+                Shared financial document · Payment status is verified on Stellar Testnet
+              </span>
+              <a
+                href={`https://stellar.expert/explorer/testnet/account/${invoice.freelancerWallet}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-mono text-[10.5px] text-sky-300 hover:underline"
+              >
+                Verify destination wallet <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+            <InvoiceDocument invoice={invoice} />
+            <p className="pb-6 text-center text-[11px] text-slate-500">
+              Generated by InvoicePilot · Non-custodial Stellar invoicing · Never share seed
+              phrases or private keys
+            </p>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

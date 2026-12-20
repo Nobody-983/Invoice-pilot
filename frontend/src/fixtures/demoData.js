@@ -1,5 +1,5 @@
 /**
- * TEMPORARY PHASE-1 DEMO FIXTURES
+ * LEGACY UNUSED DEMO FIXTURES (not imported by the application)
  * Strictly isolated from production API & confirmed Stellar blockchain records.
  * Replaced in Phase 4 by PostgreSQL + verified Soroban contract state.
  */
@@ -9,7 +9,6 @@ export const DEMO_USERS = {
   freelancer: {
     id: 'usr_freelancer_01',
     name: 'Elena Vance',
-    email: 'elena@vance.studio',
     role: 'freelancer',
     title: 'Senior Product & Protocol Engineer',
     walletAddress: 'GBXDEMO7VANCE4FREELANCER9STELLAR2TESTNET8KEY4PILOT',
@@ -18,7 +17,6 @@ export const DEMO_USERS = {
   client: {
     id: 'usr_client_01',
     name: 'Marcus Chen',
-    email: 'marcus@northstarlabs.io',
     role: 'client',
     company: 'Northstar Labs',
     walletAddress: 'GCDEMO9NORTHSTAR3CLIENT7STELLAR5TESTNET2KEY8VAULT',
@@ -34,7 +32,6 @@ export const DEMO_PROJECTS = [
     id: 'prj_atlas_01',
     title: 'Atlas Treasury Dashboard v2',
     clientName: 'Northstar Labs',
-    clientEmail: 'marcus@northstarlabs.io',
     freelancerName: 'Elena Vance',
     asset: 'USDC',
     network: 'TESTNET',
@@ -121,7 +118,6 @@ export const DEMO_PROJECTS = [
     id: 'prj_kinetix_02',
     title: 'Kinetix Checkout SDK & Stellar Pay',
     clientName: 'Kinetix Commerce',
-    clientEmail: 'finance@kinetix.io',
     freelancerName: 'Elena Vance',
     asset: 'XLM',
     network: 'TESTNET',
@@ -181,7 +177,6 @@ export const DEMO_PROJECTS = [
     id: 'prj_solstice_03',
     title: 'Solstice Brand & WebGL Launchpad',
     clientName: 'Solstice AI',
-    clientEmail: 'ops@solstice.ai',
     freelancerName: 'Elena Vance',
     asset: 'USDC',
     network: 'TESTNET',
@@ -238,7 +233,6 @@ export const DEMO_PROJECTS = [
     id: 'prj_veridian_04',
     title: 'Veridian Compliance Portal',
     clientName: 'Veridian Bio',
-    clientEmail: 'ap@veridian.bio',
     freelancerName: 'Elena Vance',
     asset: 'USDC',
     network: 'TESTNET',

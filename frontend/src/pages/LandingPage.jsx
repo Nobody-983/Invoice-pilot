@@ -67,12 +67,12 @@ export default function LandingPage() {
           <nav className="hidden items-center gap-7 text-sm text-slate-300 md:flex">
             <a href="#features" className="hover:text-white transition-colors">Intelligence</a>
             <a href="#workflow" className="hover:text-white transition-colors">Escrow Flow</a>
-            <Link to="/analytics" className="hover:text-white transition-colors">Live Preview</Link>
+            <a href="#wallet-auth" className="hover:text-white transition-colors">Wallet Auth</a>
           </nav>
 
           <div className="flex items-center gap-3">
             <Link to="/login">
-              <Button variant="ghost" size="sm">Log in</Button>
+              <Button variant="ghost" size="sm">Connect Wallet</Button>
             </Link>
             <Link to="/dashboard">
               <Button variant="primary" size="sm">
@@ -106,22 +106,25 @@ export default function LandingPage() {
             </h1>
 
             <p className="max-w-xl text-base leading-relaxed text-slate-300 sm:text-lg">
-              InvoicePilot combines real-time freelance financial intelligence with non-custodial Stellar smart contract escrow. Lock mutual agreements, verify deliveries, and release USDC or XLM deterministically.
+              InvoicePilot combines real-time freelance financial intelligence with non-custodial
+              Stellar smart contract escrow. Sign in with your Stellar wallet only — no email or
+              password — then issue premium invoices, lock mutual agreements and release USDC or
+              XLM deterministically.
             </p>
 
             <div className="flex flex-wrap items-center gap-4 pt-2">
-              <Link to="/dashboard">
+              <Link to="/login">
                 <Button variant="primary" size="lg">
-                  Open Freelancer Workspace
+                  <Wallet className="h-4 w-4" />
+                  Connect Stellar Wallet
                   <ArrowRight className="h-4 w-4" />
                 </Button>
               </Link>
-              <Link to="/client">
+              <a href="#workflow">
                 <Button variant="secondary" size="lg">
-                  <Wallet className="h-4 w-4 text-sky-400" />
-                  Client Review Portal
+                  See how escrow works
                 </Button>
-              </Link>
+              </a>
             </div>
 
             {/* Live Intelligence KPI Strip */}
@@ -192,6 +195,33 @@ export default function LandingPage() {
         </div>
       </section>
 
+      {/* Wallet-only authentication band */}
+      <section id="wallet-auth" className="border-t border-slate-800/60 py-14">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6">
+          <GlassCard className="flex flex-wrap items-center justify-between gap-6 border-emerald-500/20 !p-6 sm:!p-8">
+            <div className="max-w-2xl">
+              <p className="font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-emerald-400">
+                Wallet-only identity · SEP-10
+              </p>
+              <h2 className="mt-2 font-display text-2xl font-bold tracking-tight text-white">
+                No email. No password. Just cryptographic proof of your Stellar wallet.
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-slate-400">
+                Connect Freighter (or another supported Stellar wallet), sign a single-use
+                challenge transaction, and the backend verifies your signature against Stellar
+                Testnet before issuing a revocable session. Seed phrases and private keys are
+                never requested or stored.
+              </p>
+            </div>
+            <Link to="/login">
+              <Button variant="primary" size="lg">
+                <Wallet className="h-4 w-4" /> Connect Stellar Wallet
+              </Button>
+            </Link>
+          </GlassCard>
+        </div>
+      </section>
+
       {/* 4-Step Escrow Flow */}
       <section id="workflow" className="border-t border-slate-800/60 bg-obsidian-900/40 py-16 sm:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
@@ -235,9 +265,9 @@ export default function LandingPage() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 text-xs text-slate-500 sm:px-6">
           <p>InvoicePilot — Financial Intelligence & Stellar Soroban Payment Protection</p>
           <div className="flex items-center gap-4">
-            <Link to="/register" className="hover:text-slate-300">Create Account</Link>
-            <Link to="/login" className="hover:text-slate-300">Sign In</Link>
+            <Link to="/login" className="hover:text-slate-300">Connect Wallet</Link>
             <Link to="/dashboard" className="hover:text-slate-300">Dashboard</Link>
+            <Link to="/invoices" className="hover:text-slate-300">Invoice Centre</Link>
           </div>
         </div>
       </footer>

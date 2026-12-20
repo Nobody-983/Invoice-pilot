@@ -28,6 +28,51 @@ export function displayToBaseUnits(amountStr) {
   return total.toString();
 }
 
+export function baseUnitsToInput(baseUnits) {
+  const big = typeof baseUnits === 'bigint' ? baseUnits : BigInt(baseUnits || 0);
+  const whole = big / STROOPS_PER_UNIT;
+  const frac = big % STROOPS_PER_UNIT;
+  if (frac === 0n) return whole.toString();
+  return `${whole}.${frac.toString().padStart(7, '0').replace(/0+$/, '')}`;
+}
+
+export function baseUnitsPlain(baseUnits) {
+  const big = typeof baseUnits === 'bigint' ? baseUnits : BigInt(baseUnits || 0);
+  const whole = big / STROOPS_PER_UNIT;
+  const frac = big % STROOPS_PER_UNIT;
+  const fracStr = frac.toString().padStart(7, '0').slice(0, 2);
+  return `${whole.toLocaleString('en-US')}.${fracStr}`;
+}
+
+/** Parse a percentage input string (e.g. "7.5") to integer basis points without float math. */
+export function parsePercentToBps(value) {
+  const cleaned = String(value ?? '').trim();
+  if (!cleaned) return 0;
+  if (!/^\d+(\.\d{0,2})?$/.test(cleaned)) return NaN;
+  const [whole = '0', frac = ''] = cleaned.split('.');
+  const bps = BigInt(whole) * 100n + BigInt((frac + '00').slice(0, 2));
+  return Number(bps);
+}
+
+export function formatDateTime(dateStr) {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+export function shortHash(hash, start = 8, end = 6) {
+  if (!hash) return '—';
+  if (hash.length <= start + end + 3) return hash;
+  return `${hash.slice(0, start)}…${hash.slice(-end)}`;
+}
+
 export function truncateAddress(addr, start = 6, end = 5) {
   if (!addr) return 'Not connected';
   if (addr.length <= start + end + 3) return addr;
