@@ -23,21 +23,34 @@ import dashboardRoutes from './routes/dashboard.js';
 export function createApp() {
   const app = express();
 
-  const allowedOrigins = new Set([config.frontendUrl]);
-  if (config.nodeEnv !== 'production') {
-    allowedOrigins.add('http://localhost:5173');
-    allowedOrigins.add('http://127.0.0.1:5173');
-  }
+  const allowedOrigins = new Set(config.cors.allowedOrigins);
 
-  app.use(
-    cors({
-      origin(origin, callback) {
-        if (!origin || allowedOrigins.has(origin)) return callback(null, true);
-        return callback(new Error('Origin not allowed by CORS'));
-      },
-      credentials: true,
-    })
-  );
+  const corsOptions = {
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+      // Unknown origins receive no CORS headers (never a wildcard).
+      return callback(null, false);
+    },
+    credentials: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'Accept'],
+    optionsSuccessStatus: 204,
+    maxAge: 600,
+  };
+
+  // Reject disallowed preflight requests explicitly. Non-preflight requests
+  // from unknown origins continue without CORS headers, so the browser blocks
+  // them while same-origin/API clients are unaffected.
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (req.method === 'OPTIONS' && origin && !allowedOrigins.has(origin)) {
+      return res.status(403).json({ error: 'Origin not allowed by CORS' });
+    }
+    return next();
+  });
+
+  // Handles OPTIONS preflight (204) before routes and rate limiting.
+  app.use(cors(corsOptions));
   // 12MB allows base64-encoded deliverable uploads (max 8MB file each).
   app.use(express.json({ limit: '12mb' }));
 
