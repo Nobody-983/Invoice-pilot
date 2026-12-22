@@ -85,8 +85,8 @@ status and recommended next steps. No write operations and no cross-project data
 | 3 | Milestone Assistant backend endpoint + exact BigInt allocation + tests | Complete (81/81 tests passing) |
 | 4 | Project Risk Intelligence deterministic engine + endpoint + tests | Complete (92/92 tests passing) |
 | 5 | Project Intelligence Assistant backend endpoint + ownership/data-isolation tests | Complete (98/98 tests passing) |
-| 6 | Frontend integration: API client + panels in Agreement Editor, Project Creation, Project Workspace | Not started — next |
-| 7 | Full test run, frontend production build, docs update, git checkpoints | Not started |
+| 6 | Frontend integration: API client + panels in Agreement Editor, Project Creation, Project Workspace | Complete (production build passing) |
+| 7 | Full test run, frontend production build, docs update, git checkpoints | Not started — next |
 
 ## Dependencies
 
@@ -107,5 +107,5 @@ status and recommended next steps. No write operations and no cross-project data
 - [x] Phase 3 implementation + tests (81/81 passing on 2026-12-22)
 - [x] Phase 4 implementation + tests (92/92 passing on 2026-12-22)
 - [x] Phase 5 implementation + tests (98/98 passing on 2026-12-22)
-- [ ] Phase 6–7 implementation
-- [ ] Final verification and docs update
+- [x] Phase 6 frontend integration (production build passing on 2026-12-22)
+- [ ] Phase 7 final verification + documentation update

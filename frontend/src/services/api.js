@@ -248,4 +248,15 @@ export const api = {
       .then((r) => r.data),
 
   analyticsOverview: () => apiClient.get('/analytics/overview').then((r) => r.data),
+
+  // InvoicePilot 2.0 AI intelligence (server-side keys; read-only endpoints)
+  aiStatus: () => apiClient.get('/ai/status').then((r) => r.data),
+  analyzeAgreement: (payload) =>
+    apiClient.post('/ai/agreements/analyze', payload).then((r) => r.data),
+  suggestMilestones: (payload) =>
+    apiClient.post('/ai/milestones/suggest', payload).then((r) => r.data),
+  analyzeProjectRisk: (projectId) =>
+    apiClient.post(`/ai/risk/projects/${projectId}/analyze`, {}).then((r) => r.data),
+  askProjectAssistant: (projectId, payload) =>
+    apiClient.post(`/ai/projects/${projectId}/assistant`, payload).then((r) => r.data),
 };

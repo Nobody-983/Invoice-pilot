@@ -134,3 +134,16 @@ All meaningful InvoicePilot 2.0 implementation changes, newest last.
   19-table digest snapshot proving no writes). File total 17.
 - Full backend suite: 98/98 passing; docs updated; frontend/dependencies/migrations/contracts
   untouched.
+
+## 2026-12-22 — Phase 6: Frontend integration
+
+- `frontend/src/services/api.js`: added AI client methods (status, agreement analysis, milestone
+  suggestions, deterministic risk analysis, project assistant).
+- New `frontend/src/components/ai/`: `AiShared.jsx`, `AgreementIntelligencePanel.jsx`,
+  `MilestoneAssistantPanel.jsx`, `ProjectRiskPanel.jsx`, `ProjectAssistantPanel.jsx` with
+  loading/empty/error/retry/success/disabled states, AI labels, evidence display, read-only
+  notices and manual-only milestone apply.
+- Integrated panels into `AgreementEditorPage.jsx`, `ProjectCreationPage.jsx` and
+  `ProjectWorkspacePage.jsx`; existing workflows and design system preserved.
+- No new dependencies; `cd frontend && npm run build` succeeded (3045 modules transformed,
+  existing chunk-size warning only).

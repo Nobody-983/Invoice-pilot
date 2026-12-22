@@ -2,31 +2,32 @@
 
 ## Exact Current State (2026-12-22)
 
-- Session: Phases 1–5 complete; Phase 5 (Project Assistant) checkpointed.
-- Code status: working; full backend test suite passes 98/98.
-- Git: branch `main`; Phase 5 checkpoint commit contains assistant changes. Working tree clean
-  after checkpoint. No unrelated files modified. Frontend untouched so far.
+- Session: Phases 1–6 complete; Phase 6 (frontend integration) checkpointed.
+- Code status: backend tests 98/98 passing; frontend production build passing.
+- Git: branch `main`; Phase 6 checkpoint commit contains frontend changes. Working tree clean
+  after checkpoint. No unrelated files modified.
 - No dependencies added; no migrations, contracts, or financial workflows changed.
 - No live AI or Testnet/Mainnet calls performed. Existing `.env` files untouched.
 
 ## Last Completed Task
 
-Phase 5: read-only project assistant (`assistantService.js`, strict schemas, shared provider
-error wrapper), endpoint `POST /api/ai/projects/:id/assistant`, snapshot-privacy/unit tests +
-integration ownership/isolation/no-write tests; 98/98 backend tests passing.
+Phase 6: frontend AI integration (API methods + shared AI UI helpers + four panels mounted in
+Agreement Editor, Project Creation and Project Workspace); production build passes.
 
 ## Current Unfinished Task
 
-None in progress. Next step is Phase 6 (frontend integration) — user authorized continuing
-through Phase 7 without approval gates.
+None in progress. Next step is Phase 7 (final verification + README/continuity docs update).
 
-## Files Modified in Phase 5
+## Files Modified in Phase 6
 
-New: `backend/src/services/ai/assistantService.js`.
-Modified: `backend/src/services/ai/schemas.js`, `backend/src/services/ai/provider.js`,
-`backend/src/services/ai/agreementService.js`, `backend/src/services/ai/milestoneService.js`,
-`backend/src/services/ai/riskService.js`, `backend/src/routes/ai.js`,
-`backend/test/ai.test.js`, `backend/test/api.test.js`, five continuity docs.
+New: `frontend/src/components/ai/AiShared.jsx`,
+`frontend/src/components/ai/AgreementIntelligencePanel.jsx`,
+`frontend/src/components/ai/MilestoneAssistantPanel.jsx`,
+`frontend/src/components/ai/ProjectRiskPanel.jsx`,
+`frontend/src/components/ai/ProjectAssistantPanel.jsx`.
+Modified: `frontend/src/services/api.js`, `frontend/src/pages/AgreementEditorPage.jsx`,
+`frontend/src/pages/ProjectCreationPage.jsx`,
+`frontend/src/pages/ProjectWorkspacePage.jsx`, five continuity docs.
 
 ## Errors Encountered
 
@@ -55,12 +56,16 @@ mocked providers and require no external network or API key.
 
 ## Exact Next Action
 
-Implement Phase 6 (frontend integration): read the existing frontend pages/components/api
-client/routes first, then add API methods for status/agreements/milestones/risk/assistant and
-four AI UI components integrated into AgreementEditorPage, ProjectCreationPage and
-ProjectWorkspacePage with loading/empty/error/retry/success/disabled states, clear AI labels,
-evidence display, and manual-apply-only milestone suggestions. Run production build and stop
-before Phase 7 final verification.
+Phase 7:
+1. Re-run full backend suite and frontend production build; record actual results.
+2. Verify disabled/mocked provider behavior (backend tests cover endpoints; optionally resolve
+   frontend disabled state in browser if feasible).
+3. Security review: diff scan for secrets, confirm no AI keys in frontend/env, confirm AI routes
+   have no financial/project write path, existing auth/financial tests pass.
+4. Update `README.md` with accurate setup, environment variables, AI configuration, API
+   endpoints, tests and current InvoicePilot 2.0 status; update all five continuity docs with
+   final hashes/limitations.
+5. Commit Phase 7 checkpoint with clean tree.
 
 ## Continuity Rules
 

@@ -34,6 +34,8 @@ import {
   PageHeader,
   StatusBadge,
 } from '../components/ui/Primitives';
+import ProjectRiskPanel from '../components/ai/ProjectRiskPanel';
+import ProjectAssistantPanel from '../components/ai/ProjectAssistantPanel';
 
 function StatusChip({ agreed, label }) {
   if (agreed) {
@@ -680,6 +682,11 @@ export default function ProjectWorkspacePage() {
           </div>
         )}
       </GlassCard>
+
+      <div className="grid items-start gap-5 lg:grid-cols-2">
+        <ProjectRiskPanel project={project} />
+        <ProjectAssistantPanel project={project} />
+      </div>
 
       <div className="grid gap-5 lg:grid-cols-12">
         <GlassCard className="space-y-4 lg:col-span-8">

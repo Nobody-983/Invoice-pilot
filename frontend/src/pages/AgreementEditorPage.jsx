@@ -19,6 +19,7 @@ import {
   PageHeader,
   StatusBadge,
 } from '../components/ui/Primitives';
+import AgreementIntelligencePanel from '../components/ai/AgreementIntelligencePanel';
 
 export default function AgreementEditorPage() {
   const { id } = useParams();
@@ -295,6 +296,8 @@ export default function AgreementEditorPage() {
           </div>
         </div>
       </GlassCard>
+
+      <AgreementIntelligencePanel project={project} />
     </div>
   );
 }

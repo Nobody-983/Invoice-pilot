@@ -2,8 +2,9 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Trash2, ShieldCheck, ArrowRight, AlertTriangle, Wallet, Coins } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { baseUnitsToDisplay, displayToBaseUnits } from '../utils/format';
+import { baseUnitsToInput, baseUnitsToDisplay, displayToBaseUnits } from '../utils/format';
 import { Button, GlassCard, PageHeader } from '../components/ui/Primitives';
+import MilestoneAssistantPanel from '../components/ai/MilestoneAssistantPanel';
 
 function toIso(dateStr, endOfDay = true) {
   return new Date(`${dateStr}T${endOfDay ? '23:59:59' : '00:00:00'}.000Z`).toISOString();
@@ -67,6 +68,16 @@ export default function ProjectCreationPage() {
 
   const updateMilestone = (idx, field, value) => {
     setMilestones((prev) => prev.map((m, i) => (i === idx ? { ...m, [field]: value } : m)));
+  };
+
+  const applyMilestoneSuggestions = (suggestions) => {
+    const next = (suggestions?.milestones || []).map((m) => ({
+      title: m.title,
+      amount: baseUnitsToInput(m.amountUnits),
+      dueDate: String(m.dueAt || '').slice(0, 10),
+      acceptanceCriteria: m.acceptanceCriteria,
+    }));
+    if (next.length) setMilestones(next);
   };
 
   const handleSubmit = async (e) => {
@@ -158,6 +169,18 @@ export default function ProjectCreationPage() {
           {error}
         </div>
       )}
+
+      <MilestoneAssistantPanel
+        asset={asset}
+        initialDescription={description}
+        initialDeliverables={milestones
+          .map((m) => m.title)
+          .filter(Boolean)
+          .join('\n')}
+        initialBudget={totalUnits > 0n ? baseUnitsToInput(totalUnits) : ''}
+        initialCompletionDate={deadline}
+        onApply={applyMilestoneSuggestions}
+      />
 
       <form onSubmit={handleSubmit} className="space-y-5">
         <GlassCard className="space-y-5">

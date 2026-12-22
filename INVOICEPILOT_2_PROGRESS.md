@@ -2,12 +2,15 @@
 
 ## Current State (2026-12-22)
 
-Phase 5 (Project Intelligence Assistant backend) is COMPLETE and verified on the working tree.
-Phase 6 (frontend integration) has NOT been started.
+Phase 6 (frontend integration) is COMPLETE and the production build passes. Phase 7 (final
+verification/documentation) is next.
 
-- Git: branch `main`; Phase 5 checkpoint commit records assistant changes.
-- Backend test suite (actually executed after Phase 5):
-  `cd backend && npm test` -> **98 tests, 98 pass, 0 fail** (Phase 4: 92/92).
+- Git: branch `main`; Phase 6 checkpoint commit records frontend changes.
+- Backend test suite last executed after Phase 5: **98/98 pass, 0 fail** (unchanged backend in
+  Phase 6; final re-run in Phase 7).
+- Frontend production build executed after Phase 6:
+  `cd frontend && npm run build` -> success, 3045 modules transformed (existing chunk-size
+  warning only, no errors).
 - No new dependencies; package.json / package-lock.json / Cargo files untouched.
 - No database migrations or schema changes; contracts untouched; frontend untouched.
 - No live Testnet/Mainnet transactions or paid AI calls performed.
@@ -75,12 +78,37 @@ Phase 6 (frontend integration) has NOT been started.
 
 ## Current Task
 
-Phase 5 finished; Phase 6 (frontend integration) is next.
+Phase 6 finished; Phase 7 (final verification + README/docs update) is next.
 
 ## Incomplete Tasks
 
-- [ ] Phase 6: Frontend integration (API client + 4 AI panels in existing pages)
-- [ ] Phase 7: Full verification, frontend build, update existing project docs, final checkpoints
+- [ ] Phase 7: Full verification, frontend build, update existing project docs/README, final
+  checkpoints.
+
+### Phase 6 — Frontend integration (2026-12-22)
+- [x] Added API client methods in `frontend/src/services/api.js`: `aiStatus`,
+  `analyzeAgreement`, `suggestMilestones`, `analyzeProjectRisk`, `askProjectAssistant`.
+- [x] Added shared AI UI primitives `frontend/src/components/ai/AiShared.jsx`:
+  `useAiStatus`, `getAiRequestError`, `AiBadge`, `AiNotice`, `AiSpinner`, `RetryButton`,
+  `AiDisabledNotice`.
+- [x] Added four panels following existing design system:
+  - `AgreementIntelligencePanel.jsx`: project-vs-paste mode, 30k char counter, loading/error/
+    retry/empty/success, clearly separated Extracted facts (with quote evidence), Missing
+    information, Ambiguities, Risks, and labeled AI recommendations; no accept/apply action.
+  - `MilestoneAssistantPanel.jsx`: project brief inputs prefilled from form, client-side
+    validation, loading/error/retry/empty/success, assumptions, exact budget check label,
+    explicit manual "Apply suggestions to form" (copies to editable fields only, nothing
+    submitted/saved), "Use current form values", clear control.
+  - `ProjectRiskPanel.jsx`: deterministic analysis action, loading/error/retry/empty/success,
+    risk level/score summary, observed facts vs inferred risk vs recommended actions per factor,
+    optional clearly-labeled supplemental AI explanation, works with AI disabled.
+  - `ProjectAssistantPanel.jsx`: AI availability gate, quick prompts, multi-turn chat state,
+    loading/error/retry/disabled states, suggested next steps, read-only disclaimer.
+- [x] Integrated into existing pages without redesign:
+  - `AgreementEditorPage.jsx` -> AgreementIntelligencePanel
+  - `ProjectCreationPage.jsx` -> MilestoneAssistantPanel + `applyMilestoneSuggestions`
+  - `ProjectWorkspacePage.jsx` -> ProjectRiskPanel + ProjectAssistantPanel (responsive 2-col grid)
+- [x] No new dependencies; existing deps only. Frontend production build passes.
 
 ### Phase 5 — Project Intelligence Assistant (2026-12-22)
 - [x] Added `backend/src/services/ai/assistantService.js`
@@ -215,7 +243,8 @@ Modified (Phase 1 + Phase 2):
 | `cd backend && npm test` (after Phase 2) | **71/71 pass, 0 fail** |
 | `cd backend && npm test` (after Phase 3) | **81/81 pass, 0 fail** |
 | `cd backend && npm test` (after Phase 4) | **92/92 pass, 0 fail** |
-| `cd backend && npm test` (after Phase 5) | **98/98 pass, 0 fail** (duration ~6.8s) |
+| `cd backend && npm test` (after Phase 5) | **98/98 pass, 0 fail** |
+| `cd frontend && npm run build` (after Phase 6) | success, 3045 modules transformed (~8.6s) |
 
 ## Known Issues / Security Notes
 
@@ -234,7 +263,7 @@ Modified (Phase 1 + Phase 2):
 
 ## Next Task
 
-Implement Phase 6: frontend integration of all four AI features (API client methods +
-Agreement Intelligence panel, Milestone Assistant panel, Risk Intelligence panel, Project
-Assistant chat) following existing design system, with loading/empty/error/retry/disabled states
-and explicit AI labels; then Phase 7 verification, README/docs update, clean commits.
+Phase 7: final verification (full backend test run, frontend build, security/diff review,
+frontend disabled/mock smoke check if feasible), update README with accurate setup, environment
+variables, AI configuration, endpoints, tests and current status, update all continuity docs
+with final commit hashes, commit Phase 7 cleanly.

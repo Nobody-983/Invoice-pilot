@@ -124,22 +124,27 @@ Error behaviour (implemented Phase 1):
 - `GET /api/ai/status` parses provider status through strict `aiStatusSchema`; an invalid status
   returns `500 { error: 'AI status is unavailable' }` and cannot leak extra fields.
 
-## 4. Frontend Integration (planned)
+## 4. Frontend Integration (implemented Phase 6)
 
-- `frontend/src/services/api.js`: add `aiStatus`, `analyzeAgreement`, `suggestMilestones`,
+- `frontend/src/services/api.js`: added `aiStatus`, `analyzeAgreement`, `suggestMilestones`,
   `analyzeProjectRisk`, `askProjectAssistant` methods (no keys in frontend).
+- New shared helpers under `frontend/src/components/ai/AiShared.jsx`: `useAiStatus`,
+  `getAiRequestError`, `AiBadge`, `AiNotice`, `AiSpinner`, `RetryButton`, `AiDisabledNotice`.
 - New components under `frontend/src/components/ai/`:
-  - `AgreementIntelligencePanel.jsx` — mounted in `AgreementEditorPage.jsx`; paste text or
-    analyse current terms; clearly separates "Extracted from agreement" and "AI recommendations".
-  - `MilestoneAssistantPanel.jsx` — mounted in `ProjectCreationPage.jsx`; collects description,
-    budget, deliverables, deadline, requirements; shows suggestions; explicit "Apply suggestions"
-    action that only populates the existing form state for user review.
-  - `ProjectRiskPanel.jsx` — mounted in `ProjectWorkspacePage.jsx`; shows risk level, evidence
-    and actions; expands optional AI narrative if available.
-  - `ProjectAssistantPanel.jsx` — mounted in `ProjectWorkspacePage.jsx`; chat UI with read-only
-    disclaimer; conversation kept in component state (no server persistence in Phase 1).
-- Components gracefully handle disabled AI (`aiStatus.configured === false`) by showing a clear
-  informational state; no page breakage.
+  - `AgreementIntelligencePanel.jsx` — mounted in `AgreementEditorPage.jsx`; analyse project
+    agreement or pasted text; separates extracted facts (with quote evidence), missing
+    information, ambiguities, risks and AI recommendations; no agreement action.
+  - `MilestoneAssistantPanel.jsx` — mounted in `ProjectCreationPage.jsx`; brief inputs,
+    assumptions, exact budget-balanced suggestions; explicit "Apply suggestions to form" only
+    copies into existing editable milestone fields; user still submits the normal form.
+  - `ProjectRiskPanel.jsx` — mounted in `ProjectWorkspacePage.jsx`; deterministic risk level/
+    score, observed facts vs inferred risks vs recommendations, optional supplemental AI
+    explanation label; works when AI is disabled.
+  - `ProjectAssistantPanel.jsx` — mounted in `ProjectWorkspacePage.jsx`; multi-turn read-only
+    chat with quick prompts, suggested next steps, loading/error/retry/disabled states, and
+    read-only disclaimers; no persistence.
+- Components check `/api/ai/status` and show clear disabled notices when `AI_PROVIDER=none`. All
+  panels show loading, empty, error/retry and success states and label AI-generated content.
 
 ## 5. Security Boundaries
 
