@@ -5,7 +5,8 @@
 Phase 1 (AI service core) is COMPLETE and verified on the working tree. Phase 2 (Agreement
 Intelligence endpoint) has NOT been started and requires explicit user approval.
 
-- Git: branch `main`, HEAD `106d36d` before the Phase 1 commit.
+- Git: branch `main`. Phase 1 code commit `b39f623` ("feat(ai): implement Phase 1 AI service
+  core"); continuity doc follow-up records the hash.
 - Working tree: Phase 1 source/test files + continuity docs; no unrelated application changes.
 - Backend test suite (actually executed after Phase 1):
   `cd backend && npm test` -> **58 tests, 58 pass, 0 fail** (baseline before Phase 1: 34/34).

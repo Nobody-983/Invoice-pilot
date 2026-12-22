@@ -4,9 +4,10 @@
 
 - Session: Phase 1 complete (AI service core), stopped before Phase 2 as instructed.
 - Code status: working; full backend test suite passes 58/58.
-- Git: branch `main`. Phase 1 changes are ready to commit as a checkpoint (see changelog); no
-  unrelated files modified. `.env.example` secret value replaced with the safe placeholder and no
-  longer present in the working tree. Existing `.env` files untouched.
+- Git: branch `main`. Phase 1 code commit `b39f623` ("feat(ai): implement Phase 1 AI service
+  core"); working tree clean after the docs follow-up. No unrelated files modified.
+  `.env.example` secret value replaced with the safe placeholder and no longer present in the
+  working tree or git history. Existing `.env` files untouched.
 - No dependencies added; no migrations, contracts, or financial workflows changed.
 - No live AI or Testnet/Mainnet calls performed.
 

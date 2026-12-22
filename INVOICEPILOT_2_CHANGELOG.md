@@ -44,3 +44,6 @@ All meaningful InvoicePilot 2.0 implementation changes, newest last.
 - `backend/test/env-validation.test.js`: added 2 AI config parsing tests.
 - Full backend suite: 58/58 passing.
 - Updated all five continuity documents.
+- Git checkpoint commit: `b39f623` — "feat(ai): implement Phase 1 AI service core".
+- Git diff reviewed: no secret patterns in added lines, no `.env` files staged, no unrelated
+  files changed.
