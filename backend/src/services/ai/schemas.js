@@ -1,0 +1,193 @@
+import { z } from 'zod';
+
+/**
+ * Shared Zod contracts for InvoicePilot 2.0 AI features.
+ *
+ * Input limits are enforced at the API boundary; response schemas are applied
+ * to every model response before any data leaves the AI service. Zod's default
+ * object behaviour strips unknown model fields, so unexpected extras are
+ * discarded rather than forwarded to the frontend.
+ */
+
+export const AI_LIMITS = Object.freeze({
+  agreementTextMaxChars: 30000,
+  assistantQuestionMaxChars: 4000,
+  assistantMaxHistoryMessages: 10,
+  milestoneDescriptionMaxChars: 5000,
+  milestoneRequirementsMaxChars: 3000,
+  milestoneDeliverablesMax: 20,
+  maxMilestones: 20,
+  maxShortItems: 20,
+  maxEvidenceChars: 500,
+  maxModelResponseChars: 200000,
+});
+
+const trimmedString = (min, max) => z.string().trim().min(min).max(max);
+
+const optionalEvidence = z
+  .string()
+  .trim()
+  .max(AI_LIMITS.maxEvidenceChars)
+  .nullable()
+  .optional();
+
+const factItemSchema = z.object({
+  statement: trimmedString(1, 600),
+  evidence: optionalEvidence,
+});
+
+const isoDateTimeSchema = z.string().datetime({ offset: true });
+
+export const aiStatusSchema = z
+  .object({
+    configured: z.boolean(),
+    provider: z.enum(['none', 'openai-compatible', 'anthropic']),
+    model: trimmedString(1, 200).nullable(),
+  })
+  .strict()
+  .refine(
+    (status) =>
+      status.configured
+        ? status.provider !== 'none' && typeof status.model === 'string'
+        : status.provider === 'none' && status.model === null,
+    { message: 'Inconsistent AI status' }
+  );
+
+// Phase 2: Agreement Intelligence. Facts (extracted from supplied text) and
+// recommendations (AI suggestions) are separate fields by design.
+export const agreementAnalysisSchema = z.object({
+  summary: trimmedString(1, 2500),
+  facts: z.object({
+    mainTerms: z.array(factItemSchema).max(AI_LIMITS.maxShortItems).default([]),
+    clientObligations: z.array(factItemSchema).max(AI_LIMITS.maxShortItems).default([]),
+    freelancerObligations: z.array(factItemSchema).max(AI_LIMITS.maxShortItems).default([]),
+    paymentTerms: z.array(factItemSchema).max(AI_LIMITS.maxShortItems).default([]),
+    milestones: z
+      .array(
+        z.object({
+          title: trimmedString(1, 200),
+          amount: trimmedString(1, 120).nullable().optional(),
+          deadline: trimmedString(1, 120).nullable().optional(),
+          revisionLimit: trimmedString(1, 120).nullable().optional(),
+          evidence: optionalEvidence,
+        })
+      )
+      .max(AI_LIMITS.maxMilestones)
+      .default([]),
+    deadlines: z.array(factItemSchema).max(AI_LIMITS.maxShortItems).default([]),
+    revisionLimits: z.array(factItemSchema).max(AI_LIMITS.maxShortItems).default([]),
+  }),
+  missingRequirements: z
+    .array(
+      z.object({
+        requirement: trimmedString(1, 300),
+        whyItMatters: trimmedString(0, 600).default(''),
+      })
+    )
+    .max(AI_LIMITS.maxShortItems)
+    .default([]),
+  ambiguousClauses: z
+    .array(
+      z.object({
+        clause: trimmedString(1, 500),
+        explanation: trimmedString(1, 1000),
+        questionToClarify: trimmedString(0, 500).default(''),
+      })
+    )
+    .max(AI_LIMITS.maxShortItems)
+    .default([]),
+  risks: z
+    .array(
+      z.object({
+        title: trimmedString(1, 200),
+        severity: z.enum(['LOW', 'MEDIUM', 'HIGH']),
+        explanation: trimmedString(1, 1000),
+        evidence: optionalEvidence,
+      })
+    )
+    .max(AI_LIMITS.maxShortItems)
+    .default([]),
+  recommendations: z
+    .array(
+      z.object({
+        title: trimmedString(1, 200),
+        rationale: trimmedString(1, 1000),
+        category: trimmedString(0, 80).default('general'),
+      })
+    )
+    .max(AI_LIMITS.maxShortItems)
+    .default([]),
+});
+
+// Phase 3: raw AI proposal uses relative weights only. The backend allocates
+// exact BigInt base-unit amounts (see milestoneService in that phase) so the
+// model never controls final money values.
+export const milestoneAiSuggestionSchema = z.object({
+  title: trimmedString(2, 200),
+  description: trimmedString(0, 1000).default(''),
+  acceptanceCriteria: trimmedString(2, 2000),
+  weight: z.number().positive().max(1_000_000),
+  dueAt: isoDateTimeSchema,
+});
+
+export const milestoneAiProposalSchema = z.object({
+  milestones: z
+    .array(milestoneAiSuggestionSchema)
+    .min(1)
+    .max(AI_LIMITS.maxMilestones),
+  assumptions: z.array(trimmedString(1, 500)).max(10).default([]),
+});
+
+const baseUnitPattern = /^\d+$/;
+const isPositiveBaseUnit = (value) => baseUnitPattern.test(value) && BigInt(value) > 0n;
+
+const baseUnitString = z
+  .string()
+  .regex(baseUnitPattern, 'Expected an integer base-unit string');
+
+export const milestoneSuggestionSchema = z.object({
+  title: trimmedString(2, 200),
+  description: trimmedString(0, 1000).default(''),
+  acceptanceCriteria: trimmedString(2, 2000),
+  amountUnits: baseUnitString.refine(isPositiveBaseUnit, {
+    message: 'amountUnits must be positive',
+  }),
+  dueAt: isoDateTimeSchema,
+});
+
+export const milestoneSuggestionResultSchema = z
+  .object({
+    budgetUnits: baseUnitString.refine(isPositiveBaseUnit, {
+      message: 'budgetUnits must be positive',
+    }),
+    sumUnits: baseUnitString,
+    assetCode: z.enum(['USDC', 'XLM']),
+    milestones: z
+      .array(milestoneSuggestionSchema)
+      .min(1)
+      .max(AI_LIMITS.maxMilestones),
+    assumptions: z.array(trimmedString(1, 500)).max(10).default([]),
+  })
+  .refine(
+    (result) =>
+      isPositiveBaseUnit(result.budgetUnits) &&
+      baseUnitPattern.test(result.sumUnits) &&
+      result.milestones.every((m) => baseUnitPattern.test(m.amountUnits)) &&
+      result.milestones.reduce((sum, m) => sum + BigInt(m.amountUnits), 0n) ===
+        BigInt(result.sumUnits) &&
+      BigInt(result.sumUnits) === BigInt(result.budgetUnits),
+    { message: 'Milestone amounts must add up to the project budget exactly' }
+  );
+
+// Phase 4: optional AI narrative layered on deterministic risk evidence.
+export const riskNarrativeSchema = z.object({
+  summary: trimmedString(1, 2500),
+  prioritizedActions: z.array(trimmedString(1, 300)).max(8).default([]),
+});
+
+// Phase 5: read-only project assistant reply.
+export const assistantResponseSchema = z.object({
+  answer: trimmedString(1, 8000),
+  suggestedNextSteps: z.array(trimmedString(1, 300)).max(6).default([]),
+  needsClarification: z.boolean().default(false),
+});

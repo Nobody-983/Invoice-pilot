@@ -1,0 +1,83 @@
+import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
+import { config } from '../config/env.js';
+import { requireAuth } from '../middleware/auth.js';
+import { AppError } from '../middleware/errorHandler.js';
+import { AiError } from '../services/ai/provider.js';
+import { aiStatusSchema } from '../services/ai/schemas.js';
+
+export function toAppError(err) {
+  if (err instanceof AiError) {
+    return new AppError(
+      err.statusCode,
+      err.message,
+      err.details,
+      err.code,
+      err.retryAfterSeconds
+    );
+  }
+  return err;
+}
+
+// Wraps an AI route handler so sanitized AI errors flow through the shared
+// error handler. Future AI endpoints must use this wrapper and remain
+// read-only: no wallet signing, escrow, contract or financial DB mutations.
+export function aiRoute(handler) {
+  return async (req, res, next) => {
+    try {
+      await handler(req, res, next);
+    } catch (err) {
+      next(toAppError(err));
+    }
+  };
+}
+
+export function createAiRouter({
+  aiProvider,
+  rateLimitOptions = {},
+  authMiddleware = requireAuth,
+} = {}) {
+  if (
+    !aiProvider ||
+    typeof aiProvider.getStatus !== 'function' ||
+    typeof aiProvider.generateStructured !== 'function'
+  ) {
+    throw new TypeError('createAiRouter requires an AI provider');
+  }
+  if (typeof authMiddleware !== 'function') {
+    throw new TypeError('createAiRouter authMiddleware must be a function');
+  }
+
+  const router = Router();
+
+  const limiter = rateLimit({
+    windowMs: rateLimitOptions.windowMs ?? 15 * 60 * 1000,
+    max: rateLimitOptions.max ?? config.ai.rateLimitPer15Min,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => req.user?.id || req.ip || 'anonymous',
+    handler: (_req, res) => {
+      res.status(429).json({
+        error: 'Too many AI requests. Please wait and try again.',
+        code: 'AI_LOCAL_RATE_LIMITED',
+      });
+    },
+  });
+
+  router.use(authMiddleware, limiter);
+
+  router.get(
+    '/status',
+    aiRoute((req, res) => {
+      // Enforce the strict status contract so a provider bug can never leak
+      // extra configuration fields (such as apiKey) through this endpoint.
+      const parsed = aiStatusSchema.safeParse(aiProvider.getStatus());
+      if (!parsed.success) {
+        throw new AppError(500, 'AI status is unavailable');
+      }
+      res.json(parsed.data);
+    })
+  );
+
+  return router;
+}

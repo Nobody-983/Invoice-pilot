@@ -148,3 +148,75 @@ test('invalid JWT_SECRET fails clearly in production', () => {
   assert.notEqual(res.status, 0);
   assert.match(res.stderr, /JWT_SECRET/);
 });
+
+const baseDevEnv = {
+  NODE_ENV: 'test',
+  FRONTEND_URL: 'http://localhost:5173',
+  JWT_SECRET: 'test_secret_invoicepilot_env',
+  STELLAR_AUTH_SERVER_SECRET: '',
+  RENDER: '',
+  RENDER_EXTERNAL_URL: '',
+};
+
+const aiSummaryExpr =
+  'JSON.stringify({ provider: config.ai.provider, model: config.ai.model, baseUrl: config.ai.baseUrl, timeoutMs: config.ai.timeoutMs, maxOutputTokens: config.ai.maxOutputTokens, rateLimitPer15Min: config.ai.rateLimitPer15Min, hasApiKey: Boolean(config.ai.apiKey) })';
+
+test('AI config defaults to disabled provider and safe numeric defaults', () => {
+  const res = runConfig(
+    {
+      ...baseDevEnv,
+      AI_PROVIDER: '',
+      AI_API_KEY: '',
+      AI_MODEL: '',
+      AI_BASE_URL: '',
+      AI_TIMEOUT_MS: '',
+      AI_MAX_OUTPUT_TOKENS: '',
+      AI_RATE_LIMIT_PER_15_MIN: '',
+    },
+    aiSummaryExpr
+  );
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual(JSON.parse(res.stdout.trim()), {
+    provider: 'none',
+    model: '',
+    baseUrl: '',
+    timeoutMs: 20000,
+    maxOutputTokens: 2000,
+    rateLimitPer15Min: 20,
+    hasApiKey: false,
+  });
+});
+
+test('AI config accepts supported providers and falls back safely on invalid values', () => {
+  const res = runConfig(
+    {
+      ...baseDevEnv,
+      AI_PROVIDER: ' Anthropic ',
+      AI_API_KEY: 'dummy-test-key-not-real',
+      AI_MODEL: 'claude-test',
+      AI_BASE_URL: 'https://api.anthropic.com',
+      AI_TIMEOUT_MS: '15000',
+      AI_MAX_OUTPUT_TOKENS: 'not-a-number',
+      AI_RATE_LIMIT_PER_15_MIN: '99999',
+    },
+    aiSummaryExpr
+  );
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stdout.includes('dummy-test-key-not-real'), false);
+  assert.deepEqual(JSON.parse(res.stdout.trim()), {
+    provider: 'anthropic',
+    model: 'claude-test',
+    baseUrl: 'https://api.anthropic.com',
+    timeoutMs: 15000,
+    maxOutputTokens: 2000,
+    rateLimitPer15Min: 20,
+    hasApiKey: true,
+  });
+
+  const unknown = runConfig(
+    { ...baseDevEnv, AI_PROVIDER: 'unknown-provider', AI_API_KEY: '', AI_MODEL: '' },
+    'config.ai.provider'
+  );
+  assert.equal(unknown.status, 0, unknown.stderr);
+  assert.equal(unknown.stdout.trim(), 'none');
+});

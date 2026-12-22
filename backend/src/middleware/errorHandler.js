@@ -1,10 +1,12 @@
 import { ZodError } from 'zod';
 
 export class AppError extends Error {
-  constructor(statusCode, message, details = null) {
+  constructor(statusCode, message, details = null, code = null, retryAfterSeconds = null) {
     super(message);
     this.statusCode = statusCode;
     this.details = details;
+    this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -35,8 +37,12 @@ export function notFoundHandler(_req, res) {
 
 export function errorHandler(err, _req, res, _next) {
   if (err instanceof AppError) {
+    if (Number.isInteger(err.retryAfterSeconds) && err.retryAfterSeconds >= 0) {
+      res.setHeader('Retry-After', String(err.retryAfterSeconds));
+    }
     return res.status(err.statusCode).json({
       error: err.message,
+      ...(err.code ? { code: err.code } : {}),
       ...(err.details ? { details: err.details } : {}),
     });
   }

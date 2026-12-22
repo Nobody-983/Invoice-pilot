@@ -68,6 +68,21 @@ function hostOf(value) {
   }
 }
 
+function boundedIntEnv(value, fallback, { min, max }) {
+  const raw = cleanEnvValue(value);
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) return fallback;
+  return parsed;
+}
+
+// AI is optional. Unknown providers and invalid numeric limits fail closed to
+// the disabled default so a bad AI setting can never stop the application or
+// make AI availability required for core workflows.
+const AI_PROVIDERS = new Set(['none', 'openai-compatible', 'anthropic']);
+const rawAiProvider = cleanEnvValue(process.env.AI_PROVIDER).toLowerCase();
+const aiProvider = AI_PROVIDERS.has(rawAiProvider) ? rawAiProvider : 'none';
+
 const networkPassphrase =
   cleanEnvValue(process.env.STELLAR_NETWORK_PASSPHRASE) || Networks.TESTNET;
 
@@ -187,6 +202,22 @@ export const config = {
     webAuthDomain,
     challengeTtlSeconds: Number(process.env.AUTH_CHALLENGE_TTL_SECONDS || 300),
     sessionTtlHours: Number(process.env.AUTH_SESSION_TTL_HOURS || 24),
+  },
+  // Server-side only. Never expose apiKey through any API response or VITE_* var.
+  ai: {
+    provider: aiProvider,
+    apiKey: cleanEnvValue(process.env.AI_API_KEY),
+    model: cleanEnvValue(process.env.AI_MODEL),
+    baseUrl: cleanEnvValue(process.env.AI_BASE_URL),
+    timeoutMs: boundedIntEnv(process.env.AI_TIMEOUT_MS, 20000, { min: 1000, max: 120000 }),
+    maxOutputTokens: boundedIntEnv(process.env.AI_MAX_OUTPUT_TOKENS, 2000, {
+      min: 128,
+      max: 16000,
+    }),
+    rateLimitPer15Min: boundedIntEnv(process.env.AI_RATE_LIMIT_PER_15_MIN, 20, {
+      min: 1,
+      max: 1000,
+    }),
   },
   stellar: {
     network: cleanEnvValue(process.env.STELLAR_NETWORK) || 'TESTNET',

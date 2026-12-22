@@ -19,8 +19,13 @@ import conversationRoutes from './routes/conversations.js';
 import notificationRoutes from './routes/notifications.js';
 import extensionRoutes from './routes/extensions.js';
 import dashboardRoutes from './routes/dashboard.js';
+import { createAiRouter } from './routes/ai.js';
+import { createAiProvider } from './services/ai/provider.js';
 
-export function createApp() {
+export function createApp({
+  aiProvider = createAiProvider(config.ai, { isProduction: config.isProduction }),
+  aiRateLimit = {},
+} = {}) {
   const app = express();
 
   const allowedOrigins = new Set(config.cors.allowedOrigins);
@@ -112,6 +117,7 @@ export function createApp() {
   app.use('/api/invoices', invoiceRoutes);
   app.use('/api/analytics', analyticsRoutes);
   app.use('/api/stellar', stellarRoutes);
+  app.use('/api/ai', createAiRouter({ aiProvider, rateLimitOptions: aiRateLimit }));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
