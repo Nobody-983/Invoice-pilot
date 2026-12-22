@@ -8,6 +8,7 @@ import { AiError, AI_ERROR_CODES } from '../services/ai/provider.js';
 import {
   aiStatusSchema,
   agreementAnalyzeRequestSchema,
+  assistantRequestSchema,
   milestoneSuggestRequestSchema,
 } from '../services/ai/schemas.js';
 import {
@@ -15,6 +16,11 @@ import {
   buildProjectAgreementDocument,
   loadProjectAgreementData,
 } from '../services/ai/agreementService.js';
+import {
+  answerProjectQuestion,
+  buildProjectAssistantSnapshot,
+  loadProjectAssistantData,
+} from '../services/ai/assistantService.js';
 import { suggestMilestones } from '../services/ai/milestoneService.js';
 import {
   evaluateProjectRisk,
@@ -195,6 +201,35 @@ export function createAiRouter({
           disclaimer: RISK_DISCLAIMER,
         },
       });
+    })
+  );
+
+  // Phase 5: read-only Project Assistant. Server builds a minimal authorized
+  // snapshot for this project only; no tools, no DB writes, no financial or
+  // project mutations.
+  router.post(
+    '/projects/:id/assistant',
+    validateBody(assistantRequestSchema),
+    aiRoute(async (req, res) => {
+      const projectId = assertProjectIdParam(req.params.id);
+      const project = await getAuthorizedProject(projectId, req.user);
+      const { agreement, milestones, escrow, disputes } = await loadProjectAssistantData(
+        project.id
+      );
+      const snapshot = buildProjectAssistantSnapshot({
+        project,
+        agreement,
+        milestones,
+        escrow,
+        disputes,
+      });
+      const result = await answerProjectQuestion({
+        aiProvider,
+        snapshot,
+        messages: req.validatedBody.messages,
+        projectId: project.id,
+      });
+      return res.json(result);
     })
   );
 

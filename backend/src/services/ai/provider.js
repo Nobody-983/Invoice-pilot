@@ -359,3 +359,18 @@ export function createAiProvider(
     generateStructured,
   };
 }
+
+/**
+ * Calls a provider's generateStructured and maps any unexpected (non-AiError)
+ * exception to a sanitized AI_PROVIDER_ERROR so routes never leak internals.
+ */
+export async function runProviderStructured(aiProvider, args) {
+  try {
+    return await aiProvider.generateStructured(args);
+  } catch (err) {
+    if (err instanceof AiError) throw err;
+    throw new AiError(AI_ERROR_CODES.PROVIDER_ERROR, 'AI provider request failed.', {
+      statusCode: 502,
+    });
+  }
+}

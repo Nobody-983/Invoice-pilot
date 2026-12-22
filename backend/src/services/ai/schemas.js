@@ -12,7 +12,9 @@ import { z } from 'zod';
 export const AI_LIMITS = Object.freeze({
   agreementTextMaxChars: 30000,
   assistantQuestionMaxChars: 4000,
+  assistantAnswerMaxChars: 8000,
   assistantMaxHistoryMessages: 10,
+  assistantMaxTotalChars: 30000,
   milestoneDescriptionMaxChars: 5000,
   milestoneRequirementsMaxChars: 3000,
   milestoneDeliverablesMax: 20,
@@ -277,7 +279,48 @@ export const riskAssessmentSchema = z.object({
 
 // Phase 5: read-only project assistant reply.
 export const assistantResponseSchema = z.object({
-  answer: trimmedString(1, 8000),
+  answer: trimmedString(1, AI_LIMITS.assistantAnswerMaxChars),
   suggestedNextSteps: z.array(trimmedString(1, 300)).max(6).default([]),
   needsClarification: z.boolean().default(false),
 });
+
+const assistantUserMessageSchema = z
+  .object({
+    role: z.literal('user'),
+    content: trimmedString(1, AI_LIMITS.assistantQuestionMaxChars),
+  })
+  .strict();
+
+const assistantAssistantMessageSchema = z
+  .object({
+    role: z.literal('assistant'),
+    content: trimmedString(1, AI_LIMITS.assistantAnswerMaxChars),
+  })
+  .strict();
+
+export const assistantRequestSchema = z
+  .object({
+    messages: z
+      .array(z.union([assistantUserMessageSchema, assistantAssistantMessageSchema]))
+      .min(1)
+      .max(AI_LIMITS.assistantMaxHistoryMessages),
+  })
+  .strict()
+  .superRefine((body, ctx) => {
+    const last = body.messages[body.messages.length - 1];
+    if (!last || last.role !== 'user') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['messages'],
+        message: 'The last message must be from the user',
+      });
+    }
+    const totalChars = body.messages.reduce((sum, message) => sum + message.content.length, 0);
+    if (totalChars > AI_LIMITS.assistantMaxTotalChars) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['messages'],
+        message: `Conversation history must be at most ${AI_LIMITS.assistantMaxTotalChars} characters`,
+      });
+    }
+  });

@@ -2,28 +2,30 @@
 
 ## Exact Current State (2026-12-22)
 
-- Session: Phases 1–4 complete; Phase 4 (Project Risk Intelligence) checkpointed.
-- Code status: working; full backend test suite passes 92/92.
-- Git: branch `main`; Phase 4 checkpoint commit contains risk intelligence changes. Working tree
-  clean after checkpoint. No unrelated files modified. Frontend untouched.
+- Session: Phases 1–5 complete; Phase 5 (Project Assistant) checkpointed.
+- Code status: working; full backend test suite passes 98/98.
+- Git: branch `main`; Phase 5 checkpoint commit contains assistant changes. Working tree clean
+  after checkpoint. No unrelated files modified. Frontend untouched so far.
 - No dependencies added; no migrations, contracts, or financial workflows changed.
 - No live AI or Testnet/Mainnet calls performed. Existing `.env` files untouched.
 
 ## Last Completed Task
 
-Phase 4: deterministic risk engine (`riskService.js`), supplement-only narrative, endpoint
-`POST /api/ai/risk/projects/:id/analyze`, pure rule tests + integration ownership/no-write tests;
-92/92 backend tests passing.
+Phase 5: read-only project assistant (`assistantService.js`, strict schemas, shared provider
+error wrapper), endpoint `POST /api/ai/projects/:id/assistant`, snapshot-privacy/unit tests +
+integration ownership/isolation/no-write tests; 98/98 backend tests passing.
 
 ## Current Unfinished Task
 
-None in progress. Next step is Phase 5 (read-only Project Assistant) — user authorized
-continuing through all remaining phases without approval gates.
+None in progress. Next step is Phase 6 (frontend integration) — user authorized continuing
+through Phase 7 without approval gates.
 
-## Files Modified in Phase 4
+## Files Modified in Phase 5
 
-New: `backend/src/services/ai/riskService.js`.
-Modified: `backend/src/services/ai/schemas.js`, `backend/src/routes/ai.js`,
+New: `backend/src/services/ai/assistantService.js`.
+Modified: `backend/src/services/ai/schemas.js`, `backend/src/services/ai/provider.js`,
+`backend/src/services/ai/agreementService.js`, `backend/src/services/ai/milestoneService.js`,
+`backend/src/services/ai/riskService.js`, `backend/src/routes/ai.js`,
 `backend/test/ai.test.js`, `backend/test/api.test.js`, five continuity docs.
 
 ## Errors Encountered
@@ -53,15 +55,12 @@ mocked providers and require no external network or API key.
 
 ## Exact Next Action
 
-Implement Phase 5 (read-only Project Assistant):
-1. Add `backend/src/services/ai/assistantService.js` with strict request validation
-   (`messages` 1–10, last role user, per-message limits, total char cap), minimal authorized
-   project snapshot (no wallet addresses/user ids/file contents/other projects), untrusted-data
-   system prompt, `generateStructured` with `assistantResponseSchema` and re-validation.
-2. Add `POST /api/ai/projects/:id/assistant` with UUID param validation, `getAuthorizedProject`,
-   read-only response meta, no DB writes.
-3. Add DB-free mocked-provider tests and integration ownership/data-isolation/no-write tests,
-   run full suite, update docs, commit Phase 5 checkpoint, then proceed to Phase 6 frontend.
+Implement Phase 6 (frontend integration): read the existing frontend pages/components/api
+client/routes first, then add API methods for status/agreements/milestones/risk/assistant and
+four AI UI components integrated into AgreementEditorPage, ProjectCreationPage and
+ProjectWorkspacePage with loading/empty/error/retry/success/disabled states, clear AI labels,
+evidence display, and manual-apply-only milestone suggestions. Run production build and stop
+before Phase 7 final verification.
 
 ## Continuity Rules
 

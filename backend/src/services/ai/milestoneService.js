@@ -1,5 +1,5 @@
 import { AppError } from '../../middleware/errorHandler.js';
-import { AiError, AI_ERROR_CODES } from './provider.js';
+import { AiError, AI_ERROR_CODES, runProviderStructured } from './provider.js';
 import {
   AI_LIMITS,
   milestoneAiProposalSchema,
@@ -215,7 +215,7 @@ export async function suggestMilestones({
     now: nowDate,
   });
 
-  const raw = await aiProvider.generateStructured({
+  const raw = await runProviderStructured(aiProvider, {
     system: MILESTONE_SYSTEM_PROMPT,
     user: userPrompt,
     schema: milestoneAiProposalSchema,

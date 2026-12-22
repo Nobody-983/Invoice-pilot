@@ -2,12 +2,12 @@
 
 ## Current State (2026-12-22)
 
-Phase 4 (Project Risk Intelligence) is COMPLETE and verified on the working tree. Phase 5
-(Project Assistant) has NOT been started.
+Phase 5 (Project Intelligence Assistant backend) is COMPLETE and verified on the working tree.
+Phase 6 (frontend integration) has NOT been started.
 
-- Git: branch `main`; Phase 4 checkpoint commit records risk intelligence changes.
-- Backend test suite (actually executed after Phase 4):
-  `cd backend && npm test` -> **92 tests, 92 pass, 0 fail** (Phase 3: 81/81).
+- Git: branch `main`; Phase 5 checkpoint commit records assistant changes.
+- Backend test suite (actually executed after Phase 5):
+  `cd backend && npm test` -> **98 tests, 98 pass, 0 fail** (Phase 4: 92/92).
 - No new dependencies; package.json / package-lock.json / Cargo files untouched.
 - No database migrations or schema changes; contracts untouched; frontend untouched.
 - No live Testnet/Mainnet transactions or paid AI calls performed.
@@ -75,13 +75,41 @@ Phase 4 (Project Risk Intelligence) is COMPLETE and verified on the working tree
 
 ## Current Task
 
-Phase 4 finished; Phase 5 (Project Assistant) is next.
+Phase 5 finished; Phase 6 (frontend integration) is next.
 
 ## Incomplete Tasks
 
-- [ ] Phase 5: Project Intelligence Assistant read-only endpoint + ownership/isolation tests
 - [ ] Phase 6: Frontend integration (API client + 4 AI panels in existing pages)
 - [ ] Phase 7: Full verification, frontend build, update existing project docs, final checkpoints
+
+### Phase 5 — Project Intelligence Assistant (2026-12-22)
+- [x] Added `backend/src/services/ai/assistantService.js`
+  - Minimal `buildProjectAssistantSnapshot` whitelist: project title/description/status/origin/
+    asset/amount/deadline, latest agreement terms whitelist + acceptance dates, milestone
+    status/amounts/dates/revision counts, escrow status/amounts/funded date, dispute statuses/
+    amounts/dates/resolution. Excludes wallet addresses, user ids, client names, file contents,
+    revision/dispute reasons, tx hashes and other projects.
+  - Read-only `loadProjectAssistantData(projectId)` SELECTs.
+  - `PROJECT_ASSISTANT_SYSTEM_PROMPT` + JSON-framed prompt treat snapshot and conversation as
+    untrusted data; instruction to state when info is unavailable; explicit no-modify/no-action
+    rules; `assistantResponseSchema` + re-validation; read-only meta/disclaimer.
+- [x] Updated `backend/src/services/ai/schemas.js`: `assistantRequestSchema` strict messages
+  (1–10, roles user/assistant, last must be user, user <=4000, assistant <=8000, total <=30000).
+- [x] Added shared `runProviderStructured` in `provider.js` mapping unexpected provider exceptions
+  to sanitized `AI_PROVIDER_ERROR`; used by agreement, milestone, risk narrative and assistant
+  services.
+- [x] Added `POST /api/ai/projects/:id/assistant` in `routes/ai.js`: UUID param validation,
+  `getAuthorizedProject`, snapshot building, read-only answer, no DB writes.
+- [x] Tests:
+  - `backend/test/ai.test.js`: added 5 tests (request schema bounds, snapshot privacy whitelist,
+    prompt injection framing + unavailable-info/no-action rules, service success/meta/extra-field
+    stripping/invalid output/provider errors, HTTP invalid body/param validation without provider
+    call). File total 58 tests.
+  - `backend/test/api.test.js`: added integration test (401/400/404/403, unconfigured 503,
+    mocked success with multi-turn history, prompt excludes other projects/wallets/client name,
+    outsider 403 before provider call, provider failure 502 sanitized, invalid output 502 coded,
+    19-table digest snapshot proving no DB writes). File total 17 tests.
+- [x] Full backend suite: 98/98 passing.
 
 ### Phase 4 — Project Risk Intelligence (2026-12-22)
 - [x] Added `backend/src/services/ai/riskService.js`
@@ -152,6 +180,7 @@ New (Phase 1 + Phase 2 + Phase 3):
 - `backend/src/services/ai/agreementService.js` (Phase 2)
 - `backend/src/services/ai/milestoneService.js` (Phase 3)
 - `backend/src/services/ai/riskService.js` (Phase 4)
+- `backend/src/services/ai/assistantService.js` (Phase 5)
 - `backend/src/services/ai/projectAccessService.js` (Phase 2)
 - `backend/src/routes/ai.js`
 - `backend/test/ai.test.js`
@@ -185,7 +214,8 @@ Modified (Phase 1 + Phase 2):
 | `cd backend && node --test test/api.test.js` (after Phase 2 integration test) | 14/14 pass |
 | `cd backend && npm test` (after Phase 2) | **71/71 pass, 0 fail** |
 | `cd backend && npm test` (after Phase 3) | **81/81 pass, 0 fail** |
-| `cd backend && npm test` (after Phase 4) | **92/92 pass, 0 fail** (duration ~7.2s) |
+| `cd backend && npm test` (after Phase 4) | **92/92 pass, 0 fail** |
+| `cd backend && npm test` (after Phase 5) | **98/98 pass, 0 fail** (duration ~6.8s) |
 
 ## Known Issues / Security Notes
 
@@ -204,7 +234,7 @@ Modified (Phase 1 + Phase 2):
 
 ## Next Task
 
-Implement Phase 5: read-only project assistant (`POST /api/ai/projects/:id/assistant`) with
-minimal authorized context, strict message validation, untrusted-input framing, no writes,
-mocked-provider tests; then Phase 6 frontend and Phase 7 final verification without approval
-gates.
+Implement Phase 6: frontend integration of all four AI features (API client methods +
+Agreement Intelligence panel, Milestone Assistant panel, Risk Intelligence panel, Project
+Assistant chat) following existing design system, with loading/empty/error/retry/disabled states
+and explicit AI labels; then Phase 7 verification, README/docs update, clean commits.

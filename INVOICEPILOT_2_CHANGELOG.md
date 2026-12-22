@@ -114,3 +114,23 @@ All meaningful InvoicePilot 2.0 implementation changes, newest last.
   total 16.
 - Full backend suite: 92/92 passing; docs updated; frontend/dependencies/migrations/contracts
   untouched.
+
+## 2026-12-22 — Phase 5: Project Intelligence Assistant backend
+
+- `backend/src/services/ai/assistantService.js` (new): minimal whitelisted project snapshot
+  (excludes wallets/user ids/client names/file contents/reasons/tx hashes/other projects),
+  read-only loaders, untrusted-data prompt with unavailable-info and no-action rules,
+  `assistantResponseSchema` re-validation, read-only meta/disclaimer.
+- `backend/src/services/ai/schemas.js`: added strict `assistantRequestSchema` and assistant
+  answer/total limits.
+- `backend/src/services/ai/provider.js`: added `runProviderStructured` to map unexpected provider
+  exceptions to sanitized `AI_PROVIDER_ERROR`; used by all AI services.
+- `backend/src/routes/ai.js`: added `POST /api/ai/projects/:id/assistant` with UUID param
+  validation and project authorization before snapshot load.
+- `backend/test/ai.test.js`: +5 tests (request bounds, snapshot privacy, prompt security,
+  service validation/failure mapping, HTTP malformed input). File total 58.
+- `backend/test/api.test.js`: +1 integration test (ownership 403 before provider call, 503
+  disabled, mocked grounded reply, prompt isolation/no wallet leak, sanitized provider failure,
+  19-table digest snapshot proving no writes). File total 17.
+- Full backend suite: 98/98 passing; docs updated; frontend/dependencies/migrations/contracts
+  untouched.

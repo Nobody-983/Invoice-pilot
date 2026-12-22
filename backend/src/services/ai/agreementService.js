@@ -1,5 +1,5 @@
 import { query } from '../../db/pool.js';
-import { AiError, AI_ERROR_CODES } from './provider.js';
+import { AiError, AI_ERROR_CODES, runProviderStructured } from './provider.js';
 import { agreementAnalysisSchema } from './schemas.js';
 
 export const AGREEMENT_ANALYSIS_DISCLAIMER =
@@ -156,7 +156,7 @@ export async function analyzeAgreement({
   }
 
   const userPrompt = buildAgreementUserPrompt({ text, projectDocument });
-  const raw = await aiProvider.generateStructured({
+  const raw = await runProviderStructured(aiProvider, {
     system: AGREEMENT_SYSTEM_PROMPT,
     user: userPrompt,
     schema: agreementAnalysisSchema,

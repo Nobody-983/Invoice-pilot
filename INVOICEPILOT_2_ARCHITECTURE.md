@@ -46,7 +46,8 @@ New directory `backend/src/services/ai/`:
   `aiStatusSchema`, `agreementAnalyzeRequestSchema`, `agreementAnalysisSchema`,
   `milestoneAiProposalSchema`, `milestoneSuggestRequestSchema`,
   `milestoneSuggestionSchema`, `milestoneSuggestionResultSchema`, `riskNarrativeSchema`,
-  `riskFactorSchema`, `riskAssessmentSchema`, `assistantResponseSchema`.
+  `riskFactorSchema`, `riskAssessmentSchema`, `assistantResponseSchema`,
+  `assistantRequestSchema`.
   `agreementAnalysisSchema` separates `facts` (each fact and milestone requires a non-empty
   `evidence` quote; absent milestone terms stay null), `missingInformation`, `ambiguities`,
   `risks` and `recommendations`; unknown model fields are stripped.
@@ -86,10 +87,13 @@ New directory `backend/src/services/ai/`:
   deterministic sort). `loadProjectRiskEvidence` uses read-only SELECTs.
   `generateRiskNarrative()` is supplement-only with `riskNarrativeSchema` (no score/level fields)
   and provider failures never fail or alter the deterministic assessment.
-- `assistantService.js` — planned Phase 5: validates request messages, loads the authorized
-  project snapshot, builds a system prompt restricting answers to the snapshot and read-only
-  guidance, calls the provider, validates a bounded text/structured response. No tools, no DB
-  writes.
+- `assistantService.js` — **implemented (Phase 5)**. `buildProjectAssistantSnapshot` whitelists
+  minimal project/agreement/milestone/escrow/dispute data (no wallets, user ids, client names,
+  file contents, tx hashes or cross-project data); `loadProjectAssistantData` runs read-only
+  SELECTs; `PROJECT_ASSISTANT_SYSTEM_PROMPT` treats snapshot and conversation as untrusted data,
+  instructs the model to state missing information and forbids actions; validated with
+  `assistantResponseSchema`; returns `{ answer, suggestedNextSteps, needsClarification, meta }`
+  with read-only meta and disclaimer. No tools or DB writes.
 - `projectAccessService.js` — **implemented (Phase 2)**. `getAuthorizedProject(projectId, user)`
   loads the project row and enforces the same rule as existing project reads: freelancer,
   linked client user, client wallet address, or resolver/admin role; otherwise 403 (404 if the
@@ -103,7 +107,7 @@ New directory `backend/src/services/ai/`:
 | POST | `/api/ai/agreements/analyze` | requireAuth (projectId additionally requires project access) | Analyse `{ text }` or `{ projectId }` (latest project agreement). Strict body schema: exactly one input, text 1–30,000 chars non-blank, projectId UUID, no extra keys. Returns `{ analysis: { summary, facts, missingInformation, ambiguities, risks, recommendations }, meta: { source, projectId, agreementVersion, aiGenerated, readOnly, generatedAt, disclaimer } }`. Facts require supporting evidence quotes. No DB writes. |
 | POST | `/api/ai/milestones/suggest` | requireAuth | Strict body: `projectDescription` (10–5000), `deliverables` array (1–20), positive 64-bit `budgetUnits` base-unit string, `assetCode` (`USDC`/`XLM`), future `expectedCompletionDate` ISO, optional `clientRequirements` (<=3000). Returns `{ suggestions: { budgetUnits, sumUnits, assetCode, milestones[{title, description, acceptanceCriteria, amountUnits, dueAt}], assumptions }, meta: { aiGenerated, readOnly, persisted:false, generatedAt, disclaimer } }`. `sumUnits === budgetUnits` exactly; each amount > 0. Read-only; nothing persisted. |
 | POST | `/api/ai/risk/projects/:id/analyze` | requireAuth + project access | Deterministic risk assessment from real records, optional supplement-only AI narrative. Returns `{ assessment: { projectId, generatedAt, engineVersion, riskLevel, score, summary, factors[{code, category, severity, scoreImpact, title, observedFacts[], inferredRisk, recommendation}], recommendedActions[] }, aiNarrative: null | { summary, prioritizedActions[] }, meta: { engine, readOnly:true, aiNarrativeUsed, aiNarrativeStatus: 'DISABLED'|'OK'|'FAILED'|'INVALID', disclaimer } }`. Works with AI disabled/failing; no DB writes. |
-| POST | `/api/ai/projects/:id/assistant` | requireAuth + project access | Read-only project Q&A with bounded conversation history |
+| POST | `/api/ai/projects/:id/assistant` | requireAuth + project access | Read-only project Q&A. Strict body `{ messages: [{role:'user'|'assistant', content}] }` (1–10 messages, last must be user, user <=4000 chars, assistant <=8000, total <=30000). Server sends only a minimal authorized snapshot for that project. Returns `{ answer, suggestedNextSteps[], needsClarification, meta: { source:'project', projectId, aiGenerated:true, readOnly:true, generatedAt, disclaimer } }`. AI_NOT_CONFIGURED 503 when disabled; errors sanitized. No DB writes. |
 
 Request validation: Zod body schemas, string length caps (agreement text <= 30,000 chars,
 assistant question <= 4,000 chars, history <= 10 messages), `budgetUnits` integer base unit

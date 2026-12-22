@@ -1,5 +1,5 @@
 import { query } from '../../db/pool.js';
-import { AiError, AI_ERROR_CODES } from './provider.js';
+import { AiError, AI_ERROR_CODES, runProviderStructured } from './provider.js';
 import { riskAssessmentSchema, riskNarrativeSchema } from './schemas.js';
 
 export const RISK_ENGINE_VERSION = 'deterministic-risk-v1';
@@ -699,7 +699,7 @@ export async function generateRiskNarrative({ aiProvider, assessment } = {}) {
   if (!aiProvider || typeof aiProvider.generateStructured !== 'function') {
     throw new TypeError('generateRiskNarrative requires an AI provider');
   }
-  const raw = await aiProvider.generateStructured({
+  const raw = await runProviderStructured(aiProvider, {
     system: RISK_NARRATIVE_SYSTEM_PROMPT,
     user: buildRiskNarrativePrompt(assessment),
     schema: riskNarrativeSchema,
