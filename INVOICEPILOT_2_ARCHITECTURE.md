@@ -46,7 +46,7 @@ New directory `backend/src/services/ai/`:
   `aiStatusSchema`, `agreementAnalyzeRequestSchema`, `agreementAnalysisSchema`,
   `milestoneAiProposalSchema`, `milestoneSuggestRequestSchema`,
   `milestoneSuggestionSchema`, `milestoneSuggestionResultSchema`, `riskNarrativeSchema`,
-  `assistantResponseSchema`.
+  `riskFactorSchema`, `riskAssessmentSchema`, `assistantResponseSchema`.
   `agreementAnalysisSchema` separates `facts` (each fact and milestone requires a non-empty
   `evidence` quote; absent milestone terms stay null), `missingInformation`, `ambiguities`,
   `risks` and `recommendations`; unknown model fields are stripped.
@@ -79,10 +79,13 @@ New directory `backend/src/services/ai/`:
   remainder distribution with earlier-index tie-break; impossible budget < count -> 422
   `MILESTONE_ALLOCATION_IMPOSSIBLE`), and returns `{ suggestions, meta }` with
   `readOnly: true` and `persisted: false`. No DB access or writes.
-- `riskService.js` — planned Phase 4: deterministic rules engine over real PostgreSQL records.
-  Produces `riskLevel`, `score`, `factors[]` (each with evidence references to real record
-  ids/values) and `recommendedActions[]`. Optional AI narrative is additive and clearly labelled;
-  endpoint still returns a complete deterministic result when AI is disabled or fails.
+- `riskService.js` — **implemented (Phase 4)**. Pure deterministic `evaluateProjectRisk`
+  computes explainable factors with `observedFacts`, `inferredRisk`, `recommendation`,
+  `scoreImpact`, `severity` and `category` over real agreement/milestone/deliverable/revision/
+  dispute/escrow/invoice records (score capped 0–100; thresholds LOW/MEDIUM/HIGH/CRITICAL;
+  deterministic sort). `loadProjectRiskEvidence` uses read-only SELECTs.
+  `generateRiskNarrative()` is supplement-only with `riskNarrativeSchema` (no score/level fields)
+  and provider failures never fail or alter the deterministic assessment.
 - `assistantService.js` — planned Phase 5: validates request messages, loads the authorized
   project snapshot, builds a system prompt restricting answers to the snapshot and read-only
   guidance, calls the provider, validates a bounded text/structured response. No tools, no DB
@@ -99,7 +102,7 @@ New directory `backend/src/services/ai/`:
 | GET | `/api/ai/status` | requireAuth | `{ configured, provider, model }` for UI gating |
 | POST | `/api/ai/agreements/analyze` | requireAuth (projectId additionally requires project access) | Analyse `{ text }` or `{ projectId }` (latest project agreement). Strict body schema: exactly one input, text 1–30,000 chars non-blank, projectId UUID, no extra keys. Returns `{ analysis: { summary, facts, missingInformation, ambiguities, risks, recommendations }, meta: { source, projectId, agreementVersion, aiGenerated, readOnly, generatedAt, disclaimer } }`. Facts require supporting evidence quotes. No DB writes. |
 | POST | `/api/ai/milestones/suggest` | requireAuth | Strict body: `projectDescription` (10–5000), `deliverables` array (1–20), positive 64-bit `budgetUnits` base-unit string, `assetCode` (`USDC`/`XLM`), future `expectedCompletionDate` ISO, optional `clientRequirements` (<=3000). Returns `{ suggestions: { budgetUnits, sumUnits, assetCode, milestones[{title, description, acceptanceCriteria, amountUnits, dueAt}], assumptions }, meta: { aiGenerated, readOnly, persisted:false, generatedAt, disclaimer } }`. `sumUnits === budgetUnits` exactly; each amount > 0. Read-only; nothing persisted. |
-| POST | `/api/ai/risk/projects/:id/analyze` | requireAuth + project access | Deterministic risk assessment + optional AI narrative |
+| POST | `/api/ai/risk/projects/:id/analyze` | requireAuth + project access | Deterministic risk assessment from real records, optional supplement-only AI narrative. Returns `{ assessment: { projectId, generatedAt, engineVersion, riskLevel, score, summary, factors[{code, category, severity, scoreImpact, title, observedFacts[], inferredRisk, recommendation}], recommendedActions[] }, aiNarrative: null | { summary, prioritizedActions[] }, meta: { engine, readOnly:true, aiNarrativeUsed, aiNarrativeStatus: 'DISABLED'|'OK'|'FAILED'|'INVALID', disclaimer } }`. Works with AI disabled/failing; no DB writes. |
 | POST | `/api/ai/projects/:id/assistant` | requireAuth + project access | Read-only project Q&A with bounded conversation history |
 
 Request validation: Zod body schemas, string length caps (agreement text <= 30,000 chars,

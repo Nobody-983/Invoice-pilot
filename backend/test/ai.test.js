@@ -37,6 +37,15 @@ const {
   MILESTONE_SYSTEM_PROMPT,
 } = await import('../src/services/ai/milestoneService.js');
 const {
+  evaluateProjectRisk,
+  generateRiskNarrative,
+  buildRiskNarrativePrompt,
+  scoreToRiskLevel,
+  RISK_DISCLAIMER,
+  RISK_ENGINE_VERSION,
+  RISK_NARRATIVE_SYSTEM_PROMPT,
+} = await import('../src/services/ai/riskService.js');
+const {
   AI_LIMITS,
   aiStatusSchema,
   agreementAnalysisSchema,
@@ -44,6 +53,7 @@ const {
   milestoneAiProposalSchema,
   milestoneSuggestRequestSchema,
   milestoneSuggestionResultSchema,
+  riskAssessmentSchema,
   riskNarrativeSchema,
   assistantResponseSchema,
 } = await import('../src/services/ai/schemas.js');
@@ -204,6 +214,73 @@ function validMilestoneProposal(nowMs = Date.now()) {
     ],
     assumptions: ['Client supplies brand assets before design starts.'],
   };
+}
+
+const RISK_NOW = new Date('2027-01-15T12:00:00.000Z');
+const RISK_PROJECT_ID = '11111111-1111-4111-8111-111111111111';
+
+function healthyRiskEvidence(overrides = {}) {
+  return {
+    project: {
+      id: RISK_PROJECT_ID,
+      title: 'Healthy Project',
+      status: 'IN_PROGRESS',
+      deadline_at: '2027-03-01T00:00:00.000Z',
+      total_amount_units: '10000000',
+      asset_code: 'USDC',
+      job_origin: 'FREELANCER_PROPOSED',
+    },
+    agreement: {
+      version: 1,
+      status: 'FINALIZED',
+      terms_json: {
+        revisionAllowance: 2,
+        reviewPeriodHours: 72,
+        gracePeriodHours: 48,
+        refundRule: 'Refund only for unsubmitted work after deadline and grace.',
+        disputeCondition: '48 hour negotiation then resolver mediation.',
+        handoverRequirement: 'Source repository handover after final release.',
+      },
+      freelancer_accepted_at: '2026-12-20T00:00:00.000Z',
+      client_accepted_at: '2026-12-21T00:00:00.000Z',
+    },
+    milestones: [
+      {
+        id: 'm1',
+        milestone_index: 1,
+        title: 'Milestone 1',
+        status: 'IN_PROGRESS',
+        amount_units: '10000000',
+        due_at: '2027-02-01T00:00:00.000Z',
+        revisions_used: 0,
+        submitted_at: null,
+        approved_at: null,
+        released_at: null,
+        review_window_expires_at: null,
+      },
+    ],
+    deliverables: [{ milestone_id: 'm1', count: 1 }],
+    revisions: [],
+    disputes: [],
+    escrow: {
+      status: 'FUNDED',
+      total_amount_units: '10000000',
+      released_amount_units: '0',
+      refunded_amount_units: '0',
+    },
+    invoices: [],
+    ...overrides,
+  };
+}
+
+function riskCodes(assessment) {
+  return assessment.factors.map((factor) => factor.code);
+}
+
+function riskFactor(assessment, code) {
+  const factor = assessment.factors.find((item) => item.code === code);
+  assert.ok(factor, `expected risk factor ${code}; got ${riskCodes(assessment).join(', ')}`);
+  return factor;
 }
 
 async function startServer(app) {
@@ -1828,4 +1905,455 @@ test('milestone suggest endpoint maps model failures, impossible budgets and unc
   } finally {
     await new Promise((resolve) => noneServer.server.close(resolve));
   }
+});
+
+// ---------------------------------------------------------------------------
+// Phase 4: Project Risk Intelligence — deterministic engine (pure)
+// ---------------------------------------------------------------------------
+
+test('risk engine returns LOW score for a healthy project and is deterministic', () => {
+  const assessment = evaluateProjectRisk(healthyRiskEvidence(), { now: RISK_NOW });
+  assert.equal(assessment.projectId, RISK_PROJECT_ID);
+  assert.equal(assessment.engineVersion, RISK_ENGINE_VERSION);
+  assert.equal(assessment.generatedAt, RISK_NOW.toISOString());
+  assert.equal(assessment.score, 0);
+  assert.equal(assessment.riskLevel, 'LOW');
+  assert.deepEqual(assessment.factors, []);
+  assert.deepEqual(assessment.recommendedActions, []);
+  assert.match(assessment.summary, /No risk factors/i);
+  assert.equal(riskAssessmentSchema.safeParse(assessment).success, true);
+
+  const again = evaluateProjectRisk(healthyRiskEvidence(), { now: RISK_NOW });
+  assert.deepEqual(again, assessment);
+});
+
+test('risk engine maps score thresholds deterministically', () => {
+  assert.equal(scoreToRiskLevel(0), 'LOW');
+  assert.equal(scoreToRiskLevel(24), 'LOW');
+  assert.equal(scoreToRiskLevel(25), 'MEDIUM');
+  assert.equal(scoreToRiskLevel(49), 'MEDIUM');
+  assert.equal(scoreToRiskLevel(50), 'HIGH');
+  assert.equal(scoreToRiskLevel(74), 'HIGH');
+  assert.equal(scoreToRiskLevel(75), 'CRITICAL');
+  assert.equal(scoreToRiskLevel(100), 'CRITICAL');
+});
+
+test('risk engine flags missing agreement without inventing terms', () => {
+  const assessment = evaluateProjectRisk(healthyRiskEvidence({ agreement: null }), {
+    now: RISK_NOW,
+  });
+  const factor = riskFactor(assessment, 'AGREEMENT_MISSING');
+  assert.equal(factor.category, 'AGREEMENT');
+  assert.equal(factor.severity, 'HIGH');
+  assert.equal(factor.scoreImpact, 30);
+  assert.deepEqual(factor.observedFacts, ['No agreement record exists for this project.']);
+  assert.ok(factor.inferredRisk.length > 0);
+  assert.ok(factor.recommendation.length > 0);
+  assert.equal(assessment.score, 30);
+  assert.equal(assessment.riskLevel, 'MEDIUM');
+  // Missing agreement means no terms-based factor invents an allowance/date.
+  assert.equal(riskCodes(assessment).includes('AGREEMENT_TERMS_INCOMPLETE'), false);
+  assert.equal(riskCodes(assessment).includes('PAYMENT_CONDITIONS_UNCLEAR'), false);
+});
+
+test('risk engine detects incomplete terms, unclear payment conditions and unfinalized agreement', () => {
+  const evidence = healthyRiskEvidence({
+    agreement: {
+      version: 3,
+      status: 'PROPOSED',
+      terms_json: { revisionAllowance: 2 },
+      freelancer_accepted_at: null,
+      client_accepted_at: null,
+    },
+  });
+  const assessment = evaluateProjectRisk(evidence, { now: RISK_NOW });
+
+  const incomplete = riskFactor(assessment, 'AGREEMENT_TERMS_INCOMPLETE');
+  assert.equal(incomplete.scoreImpact, 10);
+  assert.match(incomplete.observedFacts.join(' '), /reviewPeriodHours/);
+  assert.match(incomplete.observedFacts.join(' '), /gracePeriodHours/);
+
+  const payment = riskFactor(assessment, 'PAYMENT_CONDITIONS_UNCLEAR');
+  assert.equal(payment.category, 'PAYMENT');
+  assert.equal(payment.scoreImpact, 15);
+  assert.match(payment.observedFacts.join(' '), /refundRule/);
+  assert.match(payment.observedFacts.join(' '), /disputeCondition/);
+  assert.match(payment.observedFacts.join(' '), /handoverRequirement/);
+
+  const notFinal = riskFactor(assessment, 'AGREEMENT_NOT_FINALIZED');
+  assert.equal(notFinal.severity, 'HIGH');
+  assert.equal(notFinal.scoreImpact, 25);
+  assert.match(notFinal.observedFacts.join(' '), /status PROPOSED/i);
+  assert.match(notFinal.observedFacts.join(' '), /Escrow status is FUNDED/);
+  assert.match(notFinal.inferredRisk, /Escrow is funded or active/i);
+
+  assert.equal(assessment.score, 50);
+  assert.equal(assessment.riskLevel, 'HIGH');
+  assert.equal(riskAssessmentSchema.safeParse(assessment).success, true);
+});
+
+test('risk engine flags overdue, approaching and conflicting deadlines with real dates', () => {
+  const evidence = healthyRiskEvidence({
+    project: {
+      ...healthyRiskEvidence().project,
+      deadline_at: '2027-01-10T00:00:00.000Z',
+    },
+    milestones: [
+      {
+        id: 'm1',
+        milestone_index: 1,
+        title: 'Overdue milestone',
+        status: 'IN_PROGRESS',
+        amount_units: '5000000',
+        due_at: '2027-01-10T00:00:00.000Z',
+        revisions_used: 0,
+      },
+      {
+        id: 'm2',
+        milestone_index: 2,
+        title: 'Upcoming milestone',
+        status: 'IN_PROGRESS',
+        amount_units: '5000000',
+        due_at: '2027-01-17T00:00:00.000Z',
+        revisions_used: 0,
+      },
+    ],
+    deliverables: [
+      { milestone_id: 'm1', count: 1 },
+      { milestone_id: 'm2', count: 1 },
+    ],
+  });
+
+  const assessment = evaluateProjectRisk(evidence, { now: RISK_NOW });
+  const overdue = riskFactor(assessment, 'OVERDUE_MILESTONES');
+  assert.equal(overdue.scoreImpact, 10);
+  assert.match(overdue.observedFacts.join(' '), /Overdue milestone/);
+  assert.match(overdue.observedFacts.join(' '), /5 day\(s\) overdue/);
+
+  const approaching = riskFactor(assessment, 'DEADLINE_APPROACHING');
+  assert.equal(approaching.scoreImpact, 5);
+  assert.match(approaching.observedFacts.join(' '), /Upcoming milestone/);
+  assert.match(approaching.observedFacts.join(' '), /within 72 hours/);
+
+  const deadlinePassed = riskFactor(assessment, 'PROJECT_DEADLINE_PASSED');
+  assert.equal(deadlinePassed.scoreImpact, 15);
+  assert.match(deadlinePassed.observedFacts.join(' '), /2027-01-10T00:00:00.000Z/);
+
+  const afterDeadline = riskFactor(assessment, 'MILESTONE_AFTER_PROJECT_DEADLINE');
+  assert.equal(afterDeadline.scoreImpact, 10);
+  assert.match(afterDeadline.observedFacts.join(' '), /Upcoming milestone/);
+
+  assert.equal(assessment.score, 40);
+  assert.equal(assessment.riskLevel, 'MEDIUM');
+  assert.equal(riskAssessmentSchema.safeParse(assessment).success, true);
+});
+
+test('risk engine flags submissions, revisions, review windows and unreleased approvals', () => {
+  const evidence = healthyRiskEvidence({
+    milestones: [
+      {
+        id: 'm1',
+        milestone_index: 1,
+        title: 'Milestone 1',
+        status: 'IN_PROGRESS',
+        due_at: '2027-01-01T00:00:00.000Z',
+        revisions_used: 3,
+      },
+      {
+        id: 'm2',
+        milestone_index: 2,
+        title: 'Milestone 2',
+        status: 'SUBMITTED',
+        due_at: '2027-02-01T00:00:00.000Z',
+        revisions_used: 0,
+        submitted_at: '2027-01-01T00:00:00.000Z',
+        review_window_expires_at: null,
+      },
+      {
+        id: 'm3',
+        milestone_index: 3,
+        title: 'Milestone 3',
+        status: 'APPROVED',
+        due_at: '2027-02-10T00:00:00.000Z',
+        revisions_used: 0,
+        approved_at: '2027-01-10T00:00:00.000Z',
+        released_at: null,
+      },
+      {
+        id: 'm4',
+        milestone_index: 4,
+        title: 'Milestone 4',
+        status: 'SUBMITTED',
+        due_at: '2027-02-15T00:00:00.000Z',
+        revisions_used: 0,
+        submitted_at: '2027-01-10T00:00:00.000Z',
+        review_window_expires_at: '2027-01-12T00:00:00.000Z',
+      },
+    ],
+    deliverables: [
+      { milestone_id: 'm1', count: 0 },
+      { milestone_id: 'm2', count: 0 },
+      { milestone_id: 'm3', count: 1 },
+      { milestone_id: 'm4', count: 1 },
+    ],
+    revisions: [
+      {
+        id: 'r1',
+        milestone_id: 'm1',
+        milestone_title: 'Milestone 1',
+        status: 'OPEN',
+        created_at: '2027-01-05T00:00:00.000Z',
+      },
+      {
+        id: 'r2',
+        milestone_id: 'm1',
+        milestone_title: 'Milestone 1',
+        status: 'RESOLVED',
+        created_at: '2027-01-02T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const assessment = evaluateProjectRisk(evidence, { now: RISK_NOW });
+  assert.deepEqual(
+    riskCodes(assessment).sort(),
+    [
+      'APPROVED_NOT_RELEASED',
+      'MISSING_SUBMISSIONS',
+      'OPEN_REVISION_REQUESTS',
+      'OVERDUE_MILESTONES',
+      'REPEATED_REVISIONS',
+      'REVIEW_WINDOW_EXPIRED',
+      'REVISION_LIMIT_EXCEEDED',
+    ]
+  );
+
+  const submissions = riskFactor(assessment, 'MISSING_SUBMISSIONS');
+  assert.equal(submissions.scoreImpact, 20);
+  assert.match(submissions.observedFacts.join(' '), /Milestone 1/);
+  assert.match(submissions.observedFacts.join(' '), /Milestone 2/);
+
+  const limit = riskFactor(assessment, 'REVISION_LIMIT_EXCEEDED');
+  assert.equal(limit.scoreImpact, 15);
+  assert.match(limit.observedFacts.join(' '), /3 revisions used against an allowance of 2/);
+
+  const repeated = riskFactor(assessment, 'REPEATED_REVISIONS');
+  assert.equal(repeated.scoreImpact, 5);
+
+  const open = riskFactor(assessment, 'OPEN_REVISION_REQUESTS');
+  assert.equal(open.observedFacts.length, 1);
+  assert.match(open.observedFacts[0], /Milestone 1/);
+
+  const review = riskFactor(assessment, 'REVIEW_WINDOW_EXPIRED');
+  assert.equal(review.scoreImpact, 20);
+  assert.match(review.observedFacts.join(' '), /agreement review period \(72h\) expired at 2027-01-04T00:00:00.000Z/);
+  assert.match(review.observedFacts.join(' '), /its review window expired at 2027-01-12T00:00:00.000Z/);
+
+  const approved = riskFactor(assessment, 'APPROVED_NOT_RELEASED');
+  assert.equal(approved.scoreImpact, 10);
+  assert.match(approved.observedFacts[0], /Milestone 3/);
+
+  assert.equal(assessment.score, 85);
+  assert.equal(assessment.riskLevel, 'CRITICAL');
+  assert.equal(riskAssessmentSchema.safeParse(assessment).success, true);
+});
+
+test('risk engine flags unresolved disputes and overdue negotiation windows', () => {
+  const evidence = healthyRiskEvidence({
+    disputes: [
+      {
+        id: 'd1',
+        milestone_id: 'm1',
+        milestone_title: 'Milestone 1',
+        status: 'NEGOTIATION',
+        disputed_amount_units: '5000000',
+        negotiation_deadline_at: '2027-01-10T00:00:00.000Z',
+        created_at: '2027-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'd2',
+        milestone_id: 'm2',
+        milestone_title: 'Resolved milestone',
+        status: 'RESOLVED',
+        disputed_amount_units: '1000000',
+        negotiation_deadline_at: '2027-01-01T00:00:00.000Z',
+        created_at: '2026-12-20T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const assessment = evaluateProjectRisk(evidence, { now: RISK_NOW });
+  const unresolved = riskFactor(assessment, 'UNRESOLVED_DISPUTES');
+  assert.equal(unresolved.severity, 'HIGH');
+  assert.equal(unresolved.scoreImpact, 25);
+  assert.match(unresolved.observedFacts.join(' '), /5000000 base units disputed/);
+  assert.equal(unresolved.observedFacts.length, 1);
+  assert.equal(unresolved.observedFacts.join(' ').includes('Resolved milestone'), false);
+
+  const negotiation = riskFactor(assessment, 'DISPUTE_NEGOTIATION_DEADLINE_PASSED');
+  assert.equal(negotiation.scoreImpact, 10);
+  assert.match(negotiation.observedFacts[0], /negotiation deadline 2027-01-10T00:00:00.000Z has passed/);
+
+  assert.equal(assessment.score, 35);
+  assert.equal(assessment.riskLevel, 'MEDIUM');
+});
+
+test('risk engine flags unsecured payment and overdue invoices from evidence only', () => {
+  const evidence = healthyRiskEvidence({
+    escrow: null,
+    invoices: [
+      {
+        id: 'i1',
+        invoice_number: 'INV-1',
+        status: 'SENT',
+        total_units: '9000000',
+        due_at: '2027-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'i3',
+        invoice_number: 'INV-3',
+        status: 'OVERDUE',
+        total_units: '100000',
+        due_at: '2027-02-01T00:00:00.000Z',
+      },
+      {
+        id: 'i2',
+        invoice_number: 'INV-PAID',
+        status: 'PAID',
+        total_units: '9000000',
+        due_at: '2027-01-01T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const assessment = evaluateProjectRisk(evidence, { now: RISK_NOW });
+  const payment = riskFactor(assessment, 'PAYMENT_NOT_SECURED');
+  assert.equal(payment.scoreImpact, 15);
+  assert.match(payment.observedFacts.join(' '), /No escrow record exists/);
+
+  const invoices = riskFactor(assessment, 'OVERDUE_INVOICES');
+  assert.equal(invoices.scoreImpact, 20);
+  assert.match(invoices.observedFacts.join(' '), /INV-1/);
+  assert.match(invoices.observedFacts.join(' '), /INV-3/);
+  assert.equal(invoices.observedFacts.join(' ').includes('INV-PAID'), false);
+
+  assert.equal(assessment.score, 35);
+  assert.equal(assessment.riskLevel, 'MEDIUM');
+});
+
+test('risk score is capped at 100 with CRITICAL level for compounding risks', () => {
+  const evidence = healthyRiskEvidence({
+    agreement: null,
+    escrow: null,
+    project: {
+      ...healthyRiskEvidence().project,
+      deadline_at: '2027-01-01T00:00:00.000Z',
+    },
+    milestones: [
+      {
+        id: 'm1',
+        milestone_index: 1,
+        title: 'Milestone 1',
+        status: 'IN_PROGRESS',
+        due_at: '2027-01-01T00:00:00.000Z',
+        revisions_used: 0,
+      },
+      {
+        id: 'm2',
+        milestone_index: 2,
+        title: 'Milestone 2',
+        status: 'IN_PROGRESS',
+        due_at: '2027-01-01T00:00:00.000Z',
+        revisions_used: 0,
+      },
+    ],
+    deliverables: [],
+    disputes: [
+      {
+        id: 'd1',
+        milestone_title: 'Milestone 1',
+        status: 'MEDIATION',
+        disputed_amount_units: '5000000',
+        negotiation_deadline_at: '2027-01-05T00:00:00.000Z',
+        created_at: '2027-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'd2',
+        milestone_title: 'Milestone 2',
+        status: 'NEGOTIATION',
+        disputed_amount_units: '5000000',
+        negotiation_deadline_at: '2027-01-06T00:00:00.000Z',
+        created_at: '2027-01-02T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const assessment = evaluateProjectRisk(evidence, { now: RISK_NOW });
+  assert.equal(assessment.score, 100);
+  assert.equal(assessment.riskLevel, 'CRITICAL');
+  assert.ok(assessment.factors.reduce((sum, f) => sum + f.scoreImpact, 0) > 100);
+  assert.equal(riskAssessmentSchema.safeParse(assessment).success, true);
+});
+
+test('risk narrative is supplement-only, validated and never changes assessment', async () => {
+  const assessment = evaluateProjectRisk(healthyRiskEvidence({ escrow: null }), {
+    now: RISK_NOW,
+  });
+  assert.equal(assessment.score, 15);
+
+  let captured;
+  const fakeProvider = {
+    getStatus: () => ({ configured: true, provider: 'openai-compatible', model: 'mock' }),
+    generateStructured: async (args) => {
+      captured = args;
+      return {
+        summary: 'Escrow funding should be confirmed before delivery continues.',
+        prioritizedActions: ['Confirm escrow funding with the client.'],
+        score: 0,
+        riskLevel: 'LOW',
+      };
+    },
+  };
+
+  const narrative = await generateRiskNarrative({ aiProvider: fakeProvider, assessment });
+  assert.equal(captured.system, RISK_NARRATIVE_SYSTEM_PROMPT);
+  assert.equal(captured.schema, riskNarrativeSchema);
+  assert.ok(captured.system.includes('UNTRUSTED DATA'));
+  assert.match(captured.system, /Never change, recalculate/i);
+  assert.ok(captured.user.includes('UNTRUSTED_ASSESSMENT_DATA'));
+  assert.ok(captured.user.includes(`"score":${assessment.score}`));
+  assert.equal(narrative.summary, 'Escrow funding should be confirmed before delivery continues.');
+  assert.deepEqual(narrative.prioritizedActions, ['Confirm escrow funding with the client.']);
+  // Extra score/level fields returned by a model are stripped by the schema.
+  assert.equal('score' in narrative, false);
+  assert.equal('riskLevel' in narrative, false);
+
+  // The deterministic assessment is unchanged by narrative generation.
+  assert.equal(assessment.score, 15);
+  assert.equal(assessment.riskLevel, 'LOW');
+
+  const prompt = buildRiskNarrativePrompt(assessment);
+  assert.match(prompt, /UNTRUSTED_ASSESSMENT_DATA/);
+
+  const invalid = {
+    getStatus: () => ({ configured: true, provider: 'openai-compatible', model: 'mock' }),
+    generateStructured: async () => ({ summary: '', prioritizedActions: [] }),
+  };
+  await assert.rejects(
+    generateRiskNarrative({ aiProvider: invalid, assessment }),
+    (err) => err instanceof AiError && err.code === AI_ERROR_CODES.INVALID_RESPONSE
+  );
+
+  const failing = {
+    getStatus: () => ({ configured: true, provider: 'openai-compatible', model: 'mock' }),
+    generateStructured: async () => {
+      throw new AiError(AI_ERROR_CODES.PROVIDER_ERROR, 'AI provider request failed.', {
+        statusCode: 502,
+      });
+    },
+  };
+  await assert.rejects(
+    generateRiskNarrative({ aiProvider: failing, assessment }),
+    (err) => err instanceof AiError && err.code === AI_ERROR_CODES.PROVIDER_ERROR
+  );
 });

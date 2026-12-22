@@ -95,3 +95,22 @@ All meaningful InvoicePilot 2.0 implementation changes, newest last.
   or milestone rows.
 - Full backend suite: 81/81 passing; docs updated; frontend/dependencies/migrations/contracts
   untouched.
+
+## 2026-12-22 — Phase 4: Project Risk Intelligence backend
+
+- `backend/src/services/ai/riskService.js` (new): pure deterministic rules engine over real
+  project/agreement/milestone/deliverable/revision/dispute/escrow/invoice evidence; factors
+  separate observed facts from inferred risks and recommendations; score capped 0–100 with
+  LOW/MEDIUM/HIGH/CRITICAL thresholds; read-only evidence loader; optional supplement-only AI
+  narrative validated by `riskNarrativeSchema` with no score/level fields.
+- `backend/src/services/ai/schemas.js`: added `riskFactorSchema` and `riskAssessmentSchema`.
+- `backend/src/routes/ai.js`: added `POST /api/ai/risk/projects/:id/analyze` with UUID param
+  validation, project authorization before evidence load, deterministic assessment always
+  returned, `aiNarrativeStatus` DISABLED/OK/FAILED/INVALID isolation.
+- `backend/test/ai.test.js`: +10 unit tests (engine rules, score cap, deterministic repeat,
+  narrative supplement-only validation). File total 53.
+- `backend/test/api.test.js`: +1 integration test (401/400/404/403, AI disabled deterministic
+  200, narrative OK/FAILED/INVALID, score unchanged, 19-table snapshot proving no writes). File
+  total 16.
+- Full backend suite: 92/92 passing; docs updated; frontend/dependencies/migrations/contracts
+  untouched.

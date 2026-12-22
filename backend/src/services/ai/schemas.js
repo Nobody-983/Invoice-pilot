@@ -243,6 +243,38 @@ export const riskNarrativeSchema = z.object({
   prioritizedActions: z.array(trimmedString(1, 300)).max(8).default([]),
 });
 
+export const riskFactorSchema = z.object({
+  code: trimmedString(2, 80),
+  category: z.enum([
+    'AGREEMENT',
+    'PAYMENT',
+    'MILESTONE',
+    'DEADLINE',
+    'SUBMISSION',
+    'REVISION',
+    'REVIEW',
+    'DISPUTE',
+    'INVOICE',
+  ]),
+  severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']),
+  scoreImpact: z.number().int().min(1).max(100),
+  title: trimmedString(2, 200),
+  observedFacts: z.array(trimmedString(1, 500)).min(1).max(20),
+  inferredRisk: trimmedString(1, 1000),
+  recommendation: trimmedString(1, 800),
+});
+
+export const riskAssessmentSchema = z.object({
+  projectId: z.string().uuid(),
+  generatedAt: z.string().datetime({ offset: true }),
+  engineVersion: trimmedString(1, 80),
+  riskLevel: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']),
+  score: z.number().int().min(0).max(100),
+  summary: trimmedString(1, 2000),
+  factors: z.array(riskFactorSchema).max(30),
+  recommendedActions: z.array(trimmedString(1, 800)).max(30),
+});
+
 // Phase 5: read-only project assistant reply.
 export const assistantResponseSchema = z.object({
   answer: trimmedString(1, 8000),

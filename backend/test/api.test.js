@@ -1688,3 +1688,163 @@ test('AI milestone suggestions allocate exactly and never create project or mile
     await new Promise((resolve) => aiServer.close(resolve));
   }
 });
+
+test('AI risk analysis is deterministic, authorized, read-only and keeps AI narrative supplemental', async () => {
+  // Default app is unconfigured: deterministic assessment must still work.
+  const noAuth = await reqJson('POST', `/api/ai/risk/projects/${createdProject.id}/analyze`, {});
+  assert.equal(noAuth.status, 401);
+
+  const badId = await reqJson('POST', '/api/ai/risk/projects/not-a-uuid/analyze', {}, freelancerToken);
+  assert.equal(badId.status, 400);
+
+  const missing = await reqJson(
+    'POST',
+    '/api/ai/risk/projects/11111111-1111-4111-8111-111111111111/analyze',
+    {},
+    freelancerToken
+  );
+  assert.equal(missing.status, 404);
+
+  const strangerKp = Keypair.random();
+  const strangerAuth = await authenticate(strangerKp);
+  const outsider = await reqJson(
+    'POST',
+    `/api/ai/risk/projects/${createdProject.id}/analyze`,
+    {},
+    strangerAuth.data.token
+  );
+  assert.equal(outsider.status, 403);
+
+  const baselineRes = await reqJson(
+    'POST',
+    `/api/ai/risk/projects/${createdProject.id}/analyze`,
+    {},
+    clientToken
+  );
+  assert.equal(baselineRes.status, 200, JSON.stringify(baselineRes.data));
+  const baseline = baselineRes.data;
+  assert.equal(baseline.assessment.projectId, createdProject.id);
+  assert.ok(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(baseline.assessment.riskLevel));
+  assert.ok(Number.isInteger(baseline.assessment.score));
+  assert.ok(baseline.assessment.score >= 0 && baseline.assessment.score <= 100);
+  assert.ok(Array.isArray(baseline.assessment.factors));
+  assert.equal(baseline.aiNarrative, null);
+  assert.equal(baseline.meta.aiNarrativeStatus, 'DISABLED');
+  assert.equal(baseline.meta.aiNarrativeUsed, false);
+  assert.equal(baseline.meta.readOnly, true);
+  assert.ok(baseline.meta.disclaimer);
+
+  const dbTables = [
+    'projects',
+    'agreements',
+    'milestones',
+    'escrows',
+    'deliverables',
+    'submission_files',
+    'revisions',
+    'disputes',
+    'transactions',
+    'invoices',
+    'invoice_payments',
+    'notifications',
+    'conversations',
+    'messages',
+    'deadline_extensions',
+    'project_deletion_requests',
+    'auth_sessions',
+    'auth_challenges',
+    'idempotency_keys',
+  ];
+  const snapshotDb = async () => {
+    const snapshot = {};
+    for (const table of dbTables) {
+      const res = await pool.query(
+        `SELECT COUNT(*)::int AS count,
+                md5(COALESCE(string_agg(t::text, '||' ORDER BY t::text), '')) AS digest
+         FROM ${table} t`
+      );
+      snapshot[table] = res.rows[0];
+    }
+    return snapshot;
+  };
+  const before = await snapshotDb();
+
+  let calls = 0;
+  let mode = 'ok';
+  const mockProvider = {
+    getStatus: () => ({ configured: true, provider: 'openai-compatible', model: 'mock-risk' }),
+    generateStructured: async () => {
+      calls += 1;
+      if (mode === 'fail') throw new Error('mock provider outage');
+      if (mode === 'invalid') return { summary: '', prioritizedActions: [] };
+      return {
+        summary: 'Supplemental explanation for the deterministic assessment.',
+        prioritizedActions: ['Review the listed risk factors with the counterparty.'],
+      };
+    },
+  };
+  const appWithAi = createApp({
+    aiProvider: mockProvider,
+    aiRateLimit: { max: 100, windowMs: 60_000 },
+  });
+  const aiServer = http.createServer(appWithAi);
+  await new Promise((resolve) => aiServer.listen(0, '127.0.0.1', resolve));
+  const aiBaseUrl = `http://127.0.0.1:${aiServer.address().port}`;
+  const riskReq = async (token) => {
+    const res = await fetch(`${aiBaseUrl}/api/ai/risk/projects/${createdProject.id}/analyze`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  };
+
+  try {
+    const withNarrative = await riskReq(freelancerToken);
+    assert.equal(withNarrative.status, 200);
+    assert.equal(withNarrative.data.meta.aiNarrativeStatus, 'OK');
+    assert.equal(withNarrative.data.meta.aiNarrativeUsed, true);
+    assert.equal(withNarrative.data.aiNarrative.summary, 'Supplemental explanation for the deterministic assessment.');
+    assert.deepEqual(withNarrative.data.aiNarrative.prioritizedActions, [
+      'Review the listed risk factors with the counterparty.',
+    ]);
+    // Deterministic score/factors are identical to the AI-disabled run.
+    assert.equal(withNarrative.data.assessment.score, baseline.assessment.score);
+    assert.equal(withNarrative.data.assessment.riskLevel, baseline.assessment.riskLevel);
+    assert.deepEqual(
+      withNarrative.data.assessment.factors.map((f) => f.code),
+      baseline.assessment.factors.map((f) => f.code)
+    );
+
+    // Outsider is rejected before the provider is called.
+    const callsBeforeOutsider = calls;
+    const outsiderMock = await riskReq(strangerAuth.data.token);
+    assert.equal(outsiderMock.status, 403);
+    assert.equal(calls, callsBeforeOutsider);
+
+    // Provider failure never fails the endpoint or changes the score.
+    mode = 'fail';
+    const failed = await riskReq(clientToken);
+    assert.equal(failed.status, 200);
+    assert.equal(failed.data.aiNarrative, null);
+    assert.equal(failed.data.meta.aiNarrativeStatus, 'FAILED');
+    assert.equal(failed.data.assessment.score, baseline.assessment.score);
+
+    // Invalid narrative output is ignored and never affects the deterministic result.
+    mode = 'invalid';
+    const invalid = await riskReq(clientToken);
+    assert.equal(invalid.status, 200);
+    assert.equal(invalid.data.aiNarrative, null);
+    assert.equal(invalid.data.meta.aiNarrativeStatus, 'INVALID');
+    assert.equal(invalid.data.assessment.score, baseline.assessment.score);
+    assert.equal(invalid.data.assessment.riskLevel, baseline.assessment.riskLevel);
+
+    const after = await snapshotDb();
+    assert.deepEqual(after, before, 'risk endpoint must not write to the database');
+  } finally {
+    await new Promise((resolve) => aiServer.close(resolve));
+  }
+});

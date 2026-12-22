@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
+import { z } from 'zod';
 import { config } from '../config/env.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError, validateBody } from '../middleware/errorHandler.js';
-import { AiError } from '../services/ai/provider.js';
+import { AiError, AI_ERROR_CODES } from '../services/ai/provider.js';
 import {
   aiStatusSchema,
   agreementAnalyzeRequestSchema,
@@ -15,7 +16,24 @@ import {
   loadProjectAgreementData,
 } from '../services/ai/agreementService.js';
 import { suggestMilestones } from '../services/ai/milestoneService.js';
+import {
+  evaluateProjectRisk,
+  generateRiskNarrative,
+  loadProjectRiskEvidence,
+  RISK_DISCLAIMER,
+  RISK_ENGINE_VERSION,
+} from '../services/ai/riskService.js';
 import { getAuthorizedProject } from '../services/ai/projectAccessService.js';
+
+const projectIdParamSchema = z.string().uuid();
+
+function assertProjectIdParam(value) {
+  const parsed = projectIdParamSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new AppError(400, 'Invalid project id');
+  }
+  return parsed.data;
+}
 
 export function toAppError(err) {
   if (err instanceof AiError) {
@@ -137,6 +155,46 @@ export function createAiRouter({
     aiRoute(async (req, res) => {
       const result = await suggestMilestones({ aiProvider, ...req.validatedBody });
       return res.json(result);
+    })
+  );
+
+  // Phase 4: deterministic Project Risk Intelligence. The score/level comes
+  // only from server-side rules over real records; AI narrative is optional
+  // supplemental text and its failure never fails or changes the assessment.
+  router.post(
+    '/risk/projects/:id/analyze',
+    aiRoute(async (req, res) => {
+      const projectId = assertProjectIdParam(req.params.id);
+      const project = await getAuthorizedProject(projectId, req.user);
+      const evidence = await loadProjectRiskEvidence(project.id);
+      const assessment = evaluateProjectRisk({ project, ...evidence }, { now: new Date() });
+
+      let aiNarrative = null;
+      let aiNarrativeStatus = 'DISABLED';
+      if (aiProvider.getStatus().configured) {
+        try {
+          aiNarrative = await generateRiskNarrative({ aiProvider, assessment });
+          aiNarrativeStatus = 'OK';
+        } catch (err) {
+          aiNarrative = null;
+          aiNarrativeStatus =
+            err instanceof AiError && err.code === AI_ERROR_CODES.INVALID_RESPONSE
+              ? 'INVALID'
+              : 'FAILED';
+        }
+      }
+
+      res.json({
+        assessment,
+        aiNarrative,
+        meta: {
+          engine: RISK_ENGINE_VERSION,
+          readOnly: true,
+          aiNarrativeUsed: Boolean(aiNarrative),
+          aiNarrativeStatus,
+          disclaimer: RISK_DISCLAIMER,
+        },
+      });
     })
   );
 

@@ -2,12 +2,12 @@
 
 ## Current State (2026-12-22)
 
-Phase 3 (Milestone Assistant backend) is COMPLETE and verified on the working tree. Phase 4
-(Risk Intelligence) has NOT been started.
+Phase 4 (Project Risk Intelligence) is COMPLETE and verified on the working tree. Phase 5
+(Project Assistant) has NOT been started.
 
-- Git: branch `main`; Phase 3 checkpoint commit records milestone assistant changes.
-- Backend test suite (actually executed after Phase 3):
-  `cd backend && npm test` -> **81 tests, 81 pass, 0 fail** (Phase 2: 71/71; Phase 1: 58/58).
+- Git: branch `main`; Phase 4 checkpoint commit records risk intelligence changes.
+- Backend test suite (actually executed after Phase 4):
+  `cd backend && npm test` -> **92 tests, 92 pass, 0 fail** (Phase 3: 81/81).
 - No new dependencies; package.json / package-lock.json / Cargo files untouched.
 - No database migrations or schema changes; contracts untouched; frontend untouched.
 - No live Testnet/Mainnet transactions or paid AI calls performed.
@@ -75,14 +75,45 @@ Phase 3 (Milestone Assistant backend) is COMPLETE and verified on the working tr
 
 ## Current Task
 
-Phase 3 finished; Phase 4 (Risk Intelligence) is next.
+Phase 4 finished; Phase 5 (Project Assistant) is next.
 
 ## Incomplete Tasks
 
-- [ ] Phase 4: Project Risk Intelligence deterministic engine + endpoint + tests
 - [ ] Phase 5: Project Intelligence Assistant read-only endpoint + ownership/isolation tests
 - [ ] Phase 6: Frontend integration (API client + 4 AI panels in existing pages)
 - [ ] Phase 7: Full verification, frontend build, update existing project docs, final checkpoints
+
+### Phase 4 — Project Risk Intelligence (2026-12-22)
+- [x] Added `backend/src/services/ai/riskService.js`
+  - Pure deterministic `evaluateProjectRisk(evidence, { now })` using real records only:
+    agreement missing/terms incomplete/payment conditions unclear/not finalized; payment not
+    secured; overdue milestones; deadlines approaching/passed/after project deadline; missing
+    submissions; revision allowance exceeded/repeated revisions/open revision requests; review
+    window expired; approved-not-released; unresolved disputes + negotiation deadline passed;
+    overdue invoices.
+  - Each factor carries `observedFacts` (record-derived facts), `inferredRisk`, `recommendation`,
+    integer `scoreImpact`, `severity`, `category`; overall score capped 0–100, riskLevel thresholds
+    LOW <25, MEDIUM 25–49, HIGH 50–74, CRITICAL >=75; deterministic sort and repeatable output.
+  - Read-only `loadProjectRiskEvidence(projectId)` uses SELECTs over agreements, milestones,
+    deliverables, revisions, disputes, escrows and invoices (no wallet addresses/user ids).
+  - Optional `generateRiskNarrative()` uses `riskNarrativeSchema` (cannot carry score/level) and
+    `RISK_NARRATIVE_SYSTEM_PROMPT`; provider errors are isolated by the route.
+- [x] Updated `backend/src/services/ai/schemas.js`: added `riskFactorSchema` and
+  `riskAssessmentSchema`.
+- [x] Added `POST /api/ai/risk/projects/:id/analyze` in `backend/src/routes/ai.js`:
+  UUID param validation (400), `getAuthorizedProject` (403/404), deterministic assessment always
+  returned even when AI disabled/failing, `aiNarrative` + `meta.aiNarrativeStatus`
+  DISABLED/OK/FAILED/INVALID, `readOnly: true`. No DB writes.
+- [x] Tests:
+  - `backend/test/ai.test.js`: added 10 pure engine/narrative tests (healthy score 0, thresholds,
+    missing agreement, incomplete terms/payment unfinalized, overdue/deadline conflicts,
+    submissions/revisions/reviews/unreleased approvals, disputes, unsecured payment/overdue
+    invoices, score cap 100, narrative supplement-only validation). File total 53 tests.
+  - `backend/test/api.test.js`: added integration test covering 401, invalid UUID 400, 404,
+    outsider 403 before provider call, deterministic 200 with AI disabled, narrative OK/FAILED/
+    INVALID statuses, score unchanged in all modes, and 19-table digest snapshot proving no DB
+    writes. File total 16 tests.
+- [x] Full backend suite: 92/92 passing.
 
 ### Phase 3 — Milestone Assistant backend (2026-12-22)
 - [x] Added `backend/src/services/ai/milestoneService.js`
@@ -120,6 +151,7 @@ New (Phase 1 + Phase 2 + Phase 3):
 - `backend/src/services/ai/schemas.js`
 - `backend/src/services/ai/agreementService.js` (Phase 2)
 - `backend/src/services/ai/milestoneService.js` (Phase 3)
+- `backend/src/services/ai/riskService.js` (Phase 4)
 - `backend/src/services/ai/projectAccessService.js` (Phase 2)
 - `backend/src/routes/ai.js`
 - `backend/test/ai.test.js`
@@ -152,7 +184,8 @@ Modified (Phase 1 + Phase 2):
 | `cd backend && node --test test/ai.test.js` (after Phase 2 unit/route tests) | 34/34 pass |
 | `cd backend && node --test test/api.test.js` (after Phase 2 integration test) | 14/14 pass |
 | `cd backend && npm test` (after Phase 2) | **71/71 pass, 0 fail** |
-| `cd backend && npm test` (after Phase 3) | **81/81 pass, 0 fail** (duration ~7.2s) |
+| `cd backend && npm test` (after Phase 3) | **81/81 pass, 0 fail** |
+| `cd backend && npm test` (after Phase 4) | **92/92 pass, 0 fail** (duration ~7.2s) |
 
 ## Known Issues / Security Notes
 
@@ -171,7 +204,7 @@ Modified (Phase 1 + Phase 2):
 
 ## Next Task
 
-Implement Phase 4: deterministic Project Risk Intelligence over authorized project records,
-`POST /api/ai/risk/projects/:id/analyze`, optional supplement-only AI narrative, read-only and
-project-authorization enforced; then Phase 5 and frontend/phase 7 continue without approval
-gates per user instruction.
+Implement Phase 5: read-only project assistant (`POST /api/ai/projects/:id/assistant`) with
+minimal authorized context, strict message validation, untrusted-input framing, no writes,
+mocked-provider tests; then Phase 6 frontend and Phase 7 final verification without approval
+gates.

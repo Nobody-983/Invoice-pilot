@@ -83,8 +83,8 @@ status and recommended next steps. No write operations and no cross-project data
 | 1 | AI service core: config, provider adapters, structured output, error handling, rate limit, status endpoint, tests | Complete (58/58 tests passing) |
 | 2 | Agreement Intelligence backend endpoint + validation + tests | Complete (71/71 tests passing) |
 | 3 | Milestone Assistant backend endpoint + exact BigInt allocation + tests | Complete (81/81 tests passing) |
-| 4 | Project Risk Intelligence deterministic engine + endpoint + tests | Not started — next |
-| 5 | Project Intelligence Assistant backend endpoint + ownership/data-isolation tests | Not started |
+| 4 | Project Risk Intelligence deterministic engine + endpoint + tests | Complete (92/92 tests passing) |
+| 5 | Project Intelligence Assistant backend endpoint + ownership/data-isolation tests | Not started — next |
 | 6 | Frontend integration: API client + panels in Agreement Editor, Project Creation, Project Workspace | Not started |
 | 7 | Full test run, frontend production build, docs update, git checkpoints | Not started |
 
@@ -105,5 +105,6 @@ status and recommended next steps. No write operations and no cross-project data
 - [x] Phase 1 implementation + tests (58/58 passing on 2026-12-22)
 - [x] Phase 2 implementation + tests (71/71 passing on 2026-12-22)
 - [x] Phase 3 implementation + tests (81/81 passing on 2026-12-22)
-- [ ] Phase 4–7 implementation
+- [x] Phase 4 implementation + tests (92/92 passing on 2026-12-22)
+- [ ] Phase 5–7 implementation
 - [ ] Final verification and docs update
