@@ -2,9 +2,15 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { config } from '../config/env.js';
 import { requireAuth } from '../middleware/auth.js';
-import { AppError } from '../middleware/errorHandler.js';
+import { AppError, validateBody } from '../middleware/errorHandler.js';
 import { AiError } from '../services/ai/provider.js';
-import { aiStatusSchema } from '../services/ai/schemas.js';
+import { aiStatusSchema, agreementAnalyzeRequestSchema } from '../services/ai/schemas.js';
+import {
+  analyzeAgreement,
+  buildProjectAgreementDocument,
+  loadProjectAgreementData,
+} from '../services/ai/agreementService.js';
+import { getAuthorizedProject } from '../services/ai/projectAccessService.js';
 
 export function toAppError(err) {
   if (err instanceof AiError) {
@@ -76,6 +82,45 @@ export function createAiRouter({
         throw new AppError(500, 'AI status is unavailable');
       }
       res.json(parsed.data);
+    })
+  );
+
+  // Phase 2: read-only Agreement Intelligence. Never accepts, signs, modifies
+  // or persists the agreement; no database writes.
+  router.post(
+    '/agreements/analyze',
+    validateBody(agreementAnalyzeRequestSchema),
+    aiRoute(async (req, res) => {
+      const body = req.validatedBody;
+
+      if (body.text !== undefined) {
+        const result = await analyzeAgreement({
+          aiProvider,
+          text: body.text,
+          source: 'text',
+        });
+        return res.json(result);
+      }
+
+      // Authorize before loading any project data or calling the provider.
+      const project = await getAuthorizedProject(body.projectId, req.user);
+      const { agreement, milestones } = await loadProjectAgreementData(project.id);
+      if (!agreement) {
+        throw new AppError(404, 'No agreement found for this project');
+      }
+      const projectDocument = buildProjectAgreementDocument({
+        project,
+        agreement,
+        milestones,
+      });
+      const result = await analyzeAgreement({
+        aiProvider,
+        projectDocument,
+        source: 'project',
+        projectId: project.id,
+        agreementVersion: agreement.version,
+      });
+      return res.json(result);
     })
   );
 

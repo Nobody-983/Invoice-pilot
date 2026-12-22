@@ -2,16 +2,17 @@
 
 ## Current State (2026-12-22)
 
-Phase 1 (AI service core) is COMPLETE and verified on the working tree. Phase 2 (Agreement
-Intelligence endpoint) has NOT been started and requires explicit user approval.
+Phase 2 (Agreement Intelligence backend) is COMPLETE and verified on the working tree. Phase 3
+(Milestone Assistant backend) has NOT been started and requires explicit user approval.
 
-- Git: branch `main`. Phase 1 code commit `b39f623` ("feat(ai): implement Phase 1 AI service
-  core"); continuity doc follow-up records the hash.
-- Working tree: Phase 1 source/test files + continuity docs; no unrelated application changes.
-- Backend test suite (actually executed after Phase 1):
-  `cd backend && npm test` -> **58 tests, 58 pass, 0 fail** (baseline before Phase 1: 34/34).
+- Git: branch `main`. Phase 2 changes are being checkpointed as a single commit; the continuation
+  docs record its hash after commit.
+- Working tree: Phase 2 backend service/route/schema/test changes + continuity docs; no unrelated
+  application changes.
+- Backend test suite (actually executed after Phase 2):
+  `cd backend && npm test` -> **71 tests, 71 pass, 0 fail** (Phase 1: 58/58; baseline: 34/34).
 - No new dependencies; package.json / package-lock.json / Cargo files untouched.
-- No database migrations or schema changes; contracts untouched.
+- No database migrations or schema changes; contracts untouched; frontend untouched.
 - No live Testnet/Mainnet transactions or paid AI calls performed.
 
 ## Completed Tasks
@@ -23,44 +24,64 @@ Intelligence endpoint) has NOT been started and requires explicit user approval.
 - [x] User approved architecture and roadmap; authorized fixing suspicious `.env.example` line
 
 ### Phase 1 — AI service core (2026-12-22)
-- [x] Replaced the suspicious `STELLAR_AUTH_SERVER_SECRET` value in `.env.example` with the
-  existing safe placeholder (value never printed/copied/committed; file restored to placeholder
-  and AI env template section appended). `backend/.env` untouched. Recommend rotating the key
-  if the removed value was genuine.
+- [x] Replaced the suspicious `STELLAR_AUTH_SERVER_SECRET` value in `.env.example` with the safe
+  placeholder (value never printed/copied/committed; `.env.example` + `.env` files untouched by
+  Phase 2). Recommend rotating the key if the removed value was genuine.
 - [x] Added optional server-side AI config in `backend/src/config/env.js`
-  (`AI_PROVIDER` default `none`, `AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL`, bounded
-  `AI_TIMEOUT_MS=20000`, `AI_MAX_OUTPUT_TOKENS=2000`, `AI_RATE_LIMIT_PER_15_MIN=20`).
-- [x] Added `backend/src/services/ai/schemas.js` with shared limits and Zod schemas for AI status,
-  Agreement Intelligence, Milestone Assistant proposal/result (exact budget sum refinement),
-  risk narrative, and assistant response.
-- [x] Added `backend/src/services/ai/provider.js`:
-  - `none` default, `openai-compatible` and `anthropic` adapters using native fetch
-  - AbortController timeout, no retries, max response size guard
-  - JSON extraction (fenced or raw) + Zod validation (unknown fields stripped)
-  - sanitized `AiError` codes: `AI_NOT_CONFIGURED`, `AI_PROVIDER_ERROR`, `AI_RATE_LIMITED`,
-    `AI_TIMEOUT`, `AI_INVALID_RESPONSE`
-  - Retry-After parsing; provider bodies/keys/prompts never included in errors
-  - HTTPS base URL requirement (loopback HTTP allowed only in non-production), no embedded creds
-- [x] Added `backend/src/routes/ai.js`:
-  - `GET /api/ai/status` behind `requireAuth`, strict `aiStatusSchema` response parsing
-  - dedicated per-user AI rate limiter (express-rate-limit) with `AI_LOCAL_RATE_LIMITED` 429
-  - `toAppError` / `aiRoute` helpers for future read-only AI endpoints
-- [x] Extended `AppError` / `errorHandler` to optionally carry `code` and `Retry-After` (backward
-  compatible).
-- [x] Dependency injection for testing: `createApp({ aiProvider, aiRateLimit })`,
-  `createAiRouter({ aiProvider, rateLimitOptions, authMiddleware })`,
-  `createAiProvider(config, { fetchImpl, isProduction })`.
-- [x] Added `backend/test/ai.test.js` (22 tests) and 2 AI config tests in
-  `backend/test/env-validation.test.js`, all with mocked providers (no external calls).
-- [x] Updated all five continuity documents and `.env.example`.
+  (`AI_PROVIDER` default `none`, bounded timeout/tokens/rate limits).
+- [x] Added `backend/src/services/ai/schemas.js`, `provider.js`, `routes/ai.js`, DI hooks in
+  `app.js`, optional `code` + `Retry-After` on `AppError`, and mocked-provider tests.
+- [x] Committed Phase 1 (`b39f623`) and docs follow-up (`9ae05d1`).
+
+### Phase 2 — Agreement Intelligence backend (2026-12-22)
+- [x] Added `backend/src/services/ai/projectAccessService.js`:
+  - `canAccessProject(project, user)` reuses existing project read rule: freelancer participant,
+    linked client user, client wallet address, or resolver/admin role.
+  - `getAuthorizedProject(projectId, user)` loads project and throws 404 / 403 before any project
+    data reaches the AI provider.
+- [x] Added `backend/src/services/ai/agreementService.js`:
+  - `AGREEMENT_SYSTEM_PROMPT` (untrusted-content guard, extraction-only rules, no invention,
+    required verbatim evidence quotes, facts vs recommendations separation, no accept/sign/save).
+  - `buildAgreementUserPrompt()` wraps supplied text/project document in a JSON payload labelled
+    UNTRUSTED_AGREEMENT_DATA and requires exactly one input.
+  - `buildProjectAgreementDocument()` builds a minimal deterministic document from real project,
+    latest agreement and milestone rows (no wallet addresses, user ids, file contents or other
+    projects).
+  - `loadProjectAgreementData()` performs read-only SELECTs for latest agreement + milestones.
+  - `analyzeAgreement()` calls `generateStructured` with `agreementAnalysisSchema`, re-validates
+    output as defense in depth, and returns `{ analysis, meta }` with source, projectId,
+    agreementVersion, aiGenerated, readOnly, generatedAt and disclaimer.
+- [x] Added `POST /api/ai/agreements/analyze` in `backend/src/routes/ai.js` (inside auth + dedicated
+  AI limiter):
+  - Body strict Zod schema: exactly one of `text` (1–30,000 chars, non-blank) or `projectId`
+    (UUID); extra fields rejected; malformed/oversized inputs return 400 before provider call.
+  - Project requests authorize first, then load latest agreement; 404 if none.
+  - Direct text returns source "text"; project analysis returns source "project" + version.
+  - No database writes.
+- [x] Updated `backend/src/services/ai/schemas.js`:
+  - `agreementAnalysisSchema` now uses `missingInformation`, `ambiguities`; extracted fact items
+    and milestones require a non-empty `evidence` quote; milestone terms that are absent stay
+    null/optional.
+  - Added strict `agreementAnalyzeRequestSchema`.
+- [x] Tests:
+  - `backend/test/ai.test.js`: added 12 DB-free tests (schemas evidence enforcement, request
+    validation, prompt-injection data framing, minimal project document, service meta and
+    re-validation, provider error propagation, project access helper, HTTP validation, text
+    success, invalid model output without raw leak, provider failures/unconfigured, invalid JSON
+    and rate-limit mapping). Total 34 tests in file.
+  - `backend/test/api.test.js`: added 1 end-to-end integration test with mocked provider covering
+    unauthenticated 401, outsider 403 before provider call, participant (client + freelancer) 200,
+    unknown project 404, unconfigured 503, malformed/oversized 400, project prompt data
+    minimisation, text analysis, and a full DB snapshot (row count + md5 digest across 21 tables)
+    before/after proving the endpoint writes nothing.
+- [x] Updated all five continuity documents.
 
 ## Current Task
 
-Phase 1 finished; stopped as instructed. No task in progress.
+Phase 2 finished; stopped as instructed. No task in progress.
 
 ## Incomplete Tasks
 
-- [ ] Phase 2: Agreement Intelligence endpoint (`POST /api/ai/agreements/analyze`) + tests
 - [ ] Phase 3: Milestone Assistant endpoint (`POST /api/ai/milestones/suggest`) + exact BigInt
   allocation + tests
 - [ ] Phase 4: Project Risk Intelligence deterministic engine + endpoint + tests
@@ -70,9 +91,11 @@ Phase 1 finished; stopped as instructed. No task in progress.
 
 ## Files Changed for InvoicePilot 2.0
 
-New:
-- `backend/src/services/ai/schemas.js`
+New (Phase 1 + Phase 2):
 - `backend/src/services/ai/provider.js`
+- `backend/src/services/ai/schemas.js`
+- `backend/src/services/ai/agreementService.js` (Phase 2)
+- `backend/src/services/ai/projectAccessService.js` (Phase 2)
 - `backend/src/routes/ai.js`
 - `backend/test/ai.test.js`
 - `INVOICEPILOT_2_ROADMAP.md`
@@ -81,12 +104,15 @@ New:
 - `INVOICEPILOT_2_HANDOFF.md`
 - `INVOICEPILOT_2_CHANGELOG.md`
 
-Modified:
+Modified (Phase 1 + Phase 2):
 - `backend/src/config/env.js` (AI config block + bounded int helper)
 - `backend/src/app.js` (mount `/api/ai`, DI options)
 - `backend/src/middleware/errorHandler.js` (optional `code` + `Retry-After` on AppError)
 - `backend/test/env-validation.test.js` (AI config tests)
-- `.env.example` (secret placeholder restored; AI env template section added)
+- `backend/test/api.test.js` (Phase 2 end-to-end AI agreement test)
+- `.env.example` (Phase 1: secret placeholder restored; AI env template section added)
+- `backend/src/routes/ai.js` (Phase 2 route)
+- `backend/src/services/ai/schemas.js` (Phase 2 schema updates)
 
 ## Database Changes
 
@@ -97,30 +123,29 @@ Modified:
 | Command | Result |
 |---|---|
 | `cd backend && npm test` (baseline before Phase 1) | 34/34 pass |
-| `cd backend && node --test test/ai.test.js test/env-validation.test.js` | 33/33 pass (intermediate, before status-schema test) |
-| `cd backend && npm test` (after Phase 1 + status-schema hardening) | **58/58 pass, 0 fail** (duration ~6.9s) |
-
-Tests cover: disabled default, provider config validation (HTTPS/loopback/creds), status
-secret non-exposure, OpenAI-compatible and Anthropic request shapes, fenced JSON parsing,
-invalid JSON/shape/empty/truncated responses, 429 + Retry-After, 5xx/auth/network sanitization,
-timeout abort, schema bounds/exact-budget-sum, auth requirement, per-user AI rate limiting,
-injected-provider disabled status, leaky-status rejection, AppError code/Retry-After mapping.
+| `cd backend && npm test` (after Phase 1) | 58/58 pass |
+| `cd backend && node --test test/ai.test.js` (after Phase 2 unit/route tests) | 34/34 pass |
+| `cd backend && node --test test/api.test.js` (after Phase 2 integration test) | 14/14 pass |
+| `cd backend && npm test` (after Phase 2) | **71/71 pass, 0 fail** (duration ~7.6s) |
 
 ## Known Issues / Security Notes
 
-1. `.env.example` secret line: fixed. The removed value was a real-looking Stellar Ed25519 secret
-   seed; it was never committed (HEAD had a placeholder), but rotation is advised if it was ever
-   real or shared. Do not print or re-add it.
-2. No AI provider is configured on this host (`AI_PROVIDER=none`); live AI calls intentionally
+1. `.env.example` secret line fixed in Phase 1. The removed value was a real-format Stellar
+   Ed25519 secret seed; rotate if it was ever real/shared. Do not print or re-add it.
+2. No AI provider is configured on this host (`AI_PROVIDER=none`); live provider calls intentionally
    untested. Automated tests use mocked providers only.
-3. Existing project docs still say 19/19 tests and omit migration 004; fix in Phase 7.
-4. Existing known limitations (from earlier report) remain unchanged: targeted jobs only, review
-   window expiry cannot auto-dispute on-chain, local file storage, external wallet auth-entry
-   signing for extensions only dev-verified.
+3. Evidence quotes are required by contract and prompt, but the server cannot prove a quote is
+   verbatim from the source; the response labels the analysis AI-generated with a verify
+   disclaimer. Future UI must present facts as AI-extracted and never auto-accept.
+4. Existing project docs still say 19/19 tests and omit migration 004; fix in Phase 7.
+5. Existing known limitations unchanged: targeted jobs only, review window expiry cannot
+   auto-dispute on-chain, local file storage, external wallet auth-entry signing for extensions
+   only dev-verified.
+6. Rate limiter storage is in-memory per backend process (same as Phase 1 note).
 
 ## Next Task (awaiting approval)
 
-Implement Phase 2 only: `POST /api/ai/agreements/analyze` using `agreementAnalysisSchema`,
-input validation (text <= 30,000 chars or authorized projectId latest agreement), clear
-facts-vs-recommendations response, authorized tests with mocked provider, then update docs and
-re-run full suite. Do not start Phase 3 automatically.
+Implement Phase 3 only: `POST /api/ai/milestones/suggest` using `milestoneAiProposalSchema` and
+`milestoneSuggestionResultSchema`, native `fetch` provider via existing AI service, exact BigInt
+budget allocation with remainder handling, strict input validation, mocked-provider tests, then
+update docs and re-run full suite. Do not start Phase 4 automatically.

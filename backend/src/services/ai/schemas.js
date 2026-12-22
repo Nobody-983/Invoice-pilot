@@ -31,12 +31,45 @@ const optionalEvidence = z
   .nullable()
   .optional();
 
+// Extracted facts must cite a supporting quote from the source document.
+const requiredEvidence = z
+  .string()
+  .trim()
+  .min(1, 'Extracted facts require a supporting evidence quote')
+  .max(AI_LIMITS.maxEvidenceChars);
+
 const factItemSchema = z.object({
   statement: trimmedString(1, 600),
-  evidence: optionalEvidence,
+  evidence: requiredEvidence,
 });
 
 const isoDateTimeSchema = z.string().datetime({ offset: true });
+
+const agreementTextInputSchema = z
+  .string()
+  .min(1, 'Agreement text is required')
+  .max(
+    AI_LIMITS.agreementTextMaxChars,
+    `Agreement text must be at most ${AI_LIMITS.agreementTextMaxChars} characters`
+  )
+  .refine((value) => value.trim().length > 0, 'Agreement text must not be blank');
+
+export const agreementAnalyzeRequestSchema = z
+  .object({
+    text: agreementTextInputSchema.optional(),
+    projectId: z.string().uuid('projectId must be a valid UUID').optional(),
+  })
+  .strict()
+  .superRefine((body, ctx) => {
+    const provided = [body.text !== undefined, body.projectId !== undefined].filter(Boolean).length;
+    if (provided !== 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [],
+        message: 'Provide exactly one of text or projectId',
+      });
+    }
+  });
 
 export const aiStatusSchema = z
   .object({
@@ -69,7 +102,7 @@ export const agreementAnalysisSchema = z.object({
           amount: trimmedString(1, 120).nullable().optional(),
           deadline: trimmedString(1, 120).nullable().optional(),
           revisionLimit: trimmedString(1, 120).nullable().optional(),
-          evidence: optionalEvidence,
+          evidence: requiredEvidence,
         })
       )
       .max(AI_LIMITS.maxMilestones)
@@ -77,16 +110,16 @@ export const agreementAnalysisSchema = z.object({
     deadlines: z.array(factItemSchema).max(AI_LIMITS.maxShortItems).default([]),
     revisionLimits: z.array(factItemSchema).max(AI_LIMITS.maxShortItems).default([]),
   }),
-  missingRequirements: z
+  missingInformation: z
     .array(
       z.object({
-        requirement: trimmedString(1, 300),
+        item: trimmedString(1, 300),
         whyItMatters: trimmedString(0, 600).default(''),
       })
     )
     .max(AI_LIMITS.maxShortItems)
     .default([]),
-  ambiguousClauses: z
+  ambiguities: z
     .array(
       z.object({
         clause: trimmedString(1, 500),

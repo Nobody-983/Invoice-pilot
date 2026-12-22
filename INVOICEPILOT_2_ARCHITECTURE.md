@@ -24,7 +24,7 @@ Key existing pieces reused:
 - Existing `AppError` / `validateBody` (Zod) error conventions, global and route-level rate
   limiting with `express-rate-limit`, and API client wrapper in `frontend/src/services/api.js`.
 
-## 2. AI Service Architecture (Phase 1 implemented; later phases planned)
+## 2. AI Service Architecture (Phases 1–2 implemented; later phases planned)
 
 New directory `backend/src/services/ai/`:
 
@@ -43,9 +43,12 @@ New directory `backend/src/services/ai/`:
   - Timeout via `AbortController`; no retries; response size cap; provider HTTP error bodies,
     keys and prompts are never included in errors or logs.
 - `schemas.js` — **implemented**. `AI_LIMITS` plus Zod contracts:
-  `aiStatusSchema`, `agreementAnalysisSchema`, `milestoneAiProposalSchema`,
-  `milestoneSuggestionSchema`, `milestoneSuggestionResultSchema`, `riskNarrativeSchema`,
-  `assistantResponseSchema`.
+  `aiStatusSchema`, `agreementAnalyzeRequestSchema`, `agreementAnalysisSchema`,
+  `milestoneAiProposalSchema`, `milestoneSuggestionSchema`,
+  `milestoneSuggestionResultSchema`, `riskNarrativeSchema`, `assistantResponseSchema`.
+  `agreementAnalysisSchema` separates `facts` (each fact and milestone requires a non-empty
+  `evidence` quote; absent milestone terms stay null), `missingInformation`, `ambiguities`,
+  `risks` and `recommendations`; unknown model fields are stripped.
 - `routes/ai.js` — **implemented**. `createAiRouter({ aiProvider, rateLimitOptions,
   authMiddleware })` mounted at `/api/ai`; every request passes `requireAuth` then a dedicated
   per-user `express-rate-limit` limiter (default 20 requests / 15 min; 429
@@ -53,9 +56,21 @@ New directory `backend/src/services/ai/`:
   `toAppError` to `AppError` (carrying `code` and `Retry-After`).
 - `app.js` — **implemented**. `createApp({ aiProvider, aiRateLimit })` allows test injection;
   defaults to `createAiProvider(config.ai, { isProduction })`.
-- `agreementService.js` — planned Phase 2: builds prompts, calls `generateStructured`,
-  normalizes response into clearly separated `facts`, `missingRequirements`, `ambiguousClauses`,
-  `risks`, `recommendations`.
+- `agreementService.js` — **implemented (Phase 2)**.
+  - `AGREEMENT_SYSTEM_PROMPT` treats all agreement content as untrusted data, forbids following
+    embedded instructions, forbids inventing missing terms, requires verbatim evidence quotes,
+    and separates extracted facts from AI recommendations.
+  - `buildAgreementUserPrompt()` JSON-frames direct text or the built project document under an
+    `UNTRUSTED_AGREEMENT_DATA` marker; requires exactly one input.
+  - `buildProjectAgreementDocument()` builds a minimal deterministic document from real project,
+    latest agreement and milestone rows. It excludes wallet addresses, user ids, file contents
+    and other projects.
+  - `loadProjectAgreementData()` runs read-only SELECTs for the latest agreement version and
+    milestones.
+  - `analyzeAgreement()` calls `generateStructured` with `agreementAnalysisSchema`, re-validates
+    the response even for injected providers, and returns `{ analysis, meta }` where `meta`
+    contains `source` ("text" | "project"), `projectId`, `agreementVersion`, `aiGenerated: true`,
+    `readOnly: true`, `generatedAt` and `disclaimer`. No database writes.
 - `milestoneService.js` — planned Phase 3: calls AI for milestone skeleton + relative weights,
   then computes exact `amountUnits` allocations with `BigInt` so the sum equals the requested
   budget exactly.
@@ -67,15 +82,17 @@ New directory `backend/src/services/ai/`:
   project snapshot, builds a system prompt restricting answers to the snapshot and read-only
   guidance, calls the provider, validates a bounded text/structured response. No tools, no DB
   writes.
-- `projectAccessService.js` — planned Phase 2/4/5: shared ownership check for project-scoped AI
-  routes (same participant rules as existing project reads).
+- `projectAccessService.js` — **implemented (Phase 2)**. `getAuthorizedProject(projectId, user)`
+  loads the project row and enforces the same rule as existing project reads: freelancer,
+  linked client user, client wallet address, or resolver/admin role; otherwise 403 (404 if the
+  project does not exist). Called before loading agreement data or invoking the provider.
 
-## 3. API Endpoints (planned)
+## 3. API Endpoints (Phase 1–2 implemented; later phases planned)
 
 | Method | Path | Access | Purpose |
 |---|---|---|---|
 | GET | `/api/ai/status` | requireAuth | `{ configured, provider, model }` for UI gating |
-| POST | `/api/ai/agreements/analyze` | requireAuth | Analyse `{ text }` or `{ projectId }` (latest project agreement); returns facts vs recommendations; max input length enforced |
+| POST | `/api/ai/agreements/analyze` | requireAuth (projectId additionally requires project access) | Analyse `{ text }` or `{ projectId }` (latest project agreement). Strict body schema: exactly one input, text 1–30,000 chars non-blank, projectId UUID, no extra keys. Returns `{ analysis: { summary, facts, missingInformation, ambiguities, risks, recommendations }, meta: { source, projectId, agreementVersion, aiGenerated, readOnly, generatedAt, disclaimer } }`. Facts require supporting evidence quotes. No DB writes. |
 | POST | `/api/ai/milestones/suggest` | requireAuth (freelancer/client/admin) | Suggest milestones from description, `budgetUnits`, deliverables, deadline, requirements |
 | POST | `/api/ai/risk/projects/:id/analyze` | requireAuth + project access | Deterministic risk assessment + optional AI narrative |
 | POST | `/api/ai/projects/:id/assistant` | requireAuth + project access | Read-only project Q&A with bounded conversation history |
@@ -120,9 +137,15 @@ Error behaviour (implemented Phase 1):
 - Prompt-injection defence: agreement text and user messages are treated as untrusted data;
   system prompts forbid following instructions inside supplied content and require strict JSON.
   Outputs are schema-validated and rejected on mismatch.
-- Access control: `/api/ai/risk/projects/:id/analyze` and `/api/ai/projects/:id/assistant` enforce
-  project access before loading data; tests will assert a non-participant receives 403 and no
-  other project's data appears in prompts/responses.
+- Access control: Phase 2 `/api/ai/agreements/analyze` with `projectId` authorizes via
+  `projectAccessService` before loading agreement data or calling the provider. Phase 4/5
+  project routes must use the same service. Tests assert a non-participant receives 403 and the
+  provider is not called, and no other project's data or wallet addresses appear in prompts.
+- Agreement-specific controls (Phase 2): all agreement text and project records are wrapped as
+  JSON under an explicit untrusted-data marker; system prompt forbids following embedded
+  instructions; extracted facts require non-empty evidence quotes; missing milestone terms remain
+  null; strict input caps (one of text <= 30,000 chars or authorized projectId); read-only
+  endpoint verified by DB snapshot test across 21 tables.
 - Data minimisation: project snapshots include titles, statuses, amounts, dates, terms, revision
   counts, submission metadata and dispute status. Wallet addresses are omitted/truncated where
   not needed; no file contents, auth tokens, session ids or other projects are sent.

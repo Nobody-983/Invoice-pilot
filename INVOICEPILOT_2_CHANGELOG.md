@@ -47,3 +47,30 @@ All meaningful InvoicePilot 2.0 implementation changes, newest last.
 - Git checkpoint commit: `b39f623` — "feat(ai): implement Phase 1 AI service core".
 - Git diff reviewed: no secret patterns in added lines, no `.env` files staged, no unrelated
   files changed.
+
+## 2026-12-22 — Phase 2: Agreement Intelligence backend
+
+- `backend/src/services/ai/projectAccessService.js` (new): `canAccessProject` and
+  `getAuthorizedProject` reuse existing project participant/platform-role authorization and
+  throw 404/403 before data is loaded or sent to the provider.
+- `backend/src/services/ai/agreementService.js` (new): untrusted-content system prompt,
+  JSON-framed user prompt, minimal project agreement document builder, read-only agreement data
+  loader, and `analyzeAgreement` with defense-in-depth schema validation and read-only meta.
+- `backend/src/services/ai/schemas.js`: `agreementAnalysisSchema` now has `missingInformation`
+  and `ambiguities`, requires non-empty evidence quotes for extracted facts/milestones, and keeps
+  absent milestone terms nullable; added strict `agreementAnalyzeRequestSchema` (exactly one of
+  text 1–30,000 chars non-blank or UUID projectId, extra keys rejected).
+- `backend/src/routes/ai.js`: added `POST /api/ai/agreements/analyze` behind `requireAuth` and
+  the existing dedicated AI limiter. Project requests authorize before loading agreement data;
+  direct text supported; endpoint performs no database writes.
+- `backend/test/ai.test.js`: added 12 DB-free tests covering evidence enforcement, request
+  validation, prompt-injection framing, minimal project document privacy, provider
+  re-validation/failures, access helper, malformed/oversized input, invalid model output without
+  raw leak, unconfigured provider, invalid JSON and provider rate limits.
+- `backend/test/api.test.js`: added end-to-end test with mocked provider covering 401, outsider
+  403 before provider call, participant access (client + freelancer), unknown project 404,
+  malformed/oversized 400, unconfigured 503, prompt data minimisation, direct text analysis, and
+  a 21-table row-count/md5 snapshot before/after proving no DB writes.
+- Full backend suite: 71/71 passing.
+- Updated all five continuity documents; frontend, dependencies, migrations and contracts
+  untouched.
