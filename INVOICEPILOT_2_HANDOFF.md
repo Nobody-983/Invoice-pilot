@@ -4,8 +4,9 @@
 
 - Session: Phase 2 (Agreement Intelligence backend) complete, stopped before Phase 3 as instructed.
 - Code status: working; full backend test suite passes 71/71.
-- Git: branch `main`. Phase 2 checkpoint commit contains the Phase 2 source/test/doc changes;
-  working tree clean after the checkpoint. No unrelated files modified. Frontend untouched.
+- Git: branch `main`. Phase 2 code commit `16435c7` ("feat(ai): implement Phase 2 agreement
+  intelligence"); working tree clean after the docs follow-up. No unrelated files modified.
+  Frontend untouched.
 - No dependencies added; no migrations, contracts, or financial workflows changed.
 - No live AI or Testnet/Mainnet calls performed. Existing `.env` files untouched.
 

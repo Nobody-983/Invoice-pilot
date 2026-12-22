@@ -5,8 +5,8 @@
 Phase 2 (Agreement Intelligence backend) is COMPLETE and verified on the working tree. Phase 3
 (Milestone Assistant backend) has NOT been started and requires explicit user approval.
 
-- Git: branch `main`. Phase 2 changes are being checkpointed as a single commit; the continuation
-  docs record its hash after commit.
+- Git: branch `main`. Phase 2 code commit `16435c7` ("feat(ai): implement Phase 2 agreement
+  intelligence"); continuity doc follow-up records the hash.
 - Working tree: Phase 2 backend service/route/schema/test changes + continuity docs; no unrelated
   application changes.
 - Backend test suite (actually executed after Phase 2):

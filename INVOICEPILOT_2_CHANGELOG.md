@@ -74,3 +74,6 @@ All meaningful InvoicePilot 2.0 implementation changes, newest last.
 - Full backend suite: 71/71 passing.
 - Updated all five continuity documents; frontend, dependencies, migrations and contracts
   untouched.
+- Git checkpoint commit: `16435c7` — "feat(ai): implement Phase 2 agreement intelligence".
+- Git diff reviewed: no secret patterns in added lines, no `.env`/manifest/contract/migration/
+  frontend changes.
