@@ -4,12 +4,17 @@ import { config } from '../config/env.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError, validateBody } from '../middleware/errorHandler.js';
 import { AiError } from '../services/ai/provider.js';
-import { aiStatusSchema, agreementAnalyzeRequestSchema } from '../services/ai/schemas.js';
+import {
+  aiStatusSchema,
+  agreementAnalyzeRequestSchema,
+  milestoneSuggestRequestSchema,
+} from '../services/ai/schemas.js';
 import {
   analyzeAgreement,
   buildProjectAgreementDocument,
   loadProjectAgreementData,
 } from '../services/ai/agreementService.js';
+import { suggestMilestones } from '../services/ai/milestoneService.js';
 import { getAuthorizedProject } from '../services/ai/projectAccessService.js';
 
 export function toAppError(err) {
@@ -120,6 +125,17 @@ export function createAiRouter({
         projectId: project.id,
         agreementVersion: agreement.version,
       });
+      return res.json(result);
+    })
+  );
+
+  // Phase 3: Milestone Assistant. Read-only suggestions; amounts are computed
+  // server-side in BigInt and nothing is persisted as project/milestone rows.
+  router.post(
+    '/milestones/suggest',
+    validateBody(milestoneSuggestRequestSchema),
+    aiRoute(async (req, res) => {
+      const result = await suggestMilestones({ aiProvider, ...req.validatedBody });
       return res.json(result);
     })
   );

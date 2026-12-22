@@ -44,8 +44,9 @@ New directory `backend/src/services/ai/`:
     keys and prompts are never included in errors or logs.
 - `schemas.js` — **implemented**. `AI_LIMITS` plus Zod contracts:
   `aiStatusSchema`, `agreementAnalyzeRequestSchema`, `agreementAnalysisSchema`,
-  `milestoneAiProposalSchema`, `milestoneSuggestionSchema`,
-  `milestoneSuggestionResultSchema`, `riskNarrativeSchema`, `assistantResponseSchema`.
+  `milestoneAiProposalSchema`, `milestoneSuggestRequestSchema`,
+  `milestoneSuggestionSchema`, `milestoneSuggestionResultSchema`, `riskNarrativeSchema`,
+  `assistantResponseSchema`.
   `agreementAnalysisSchema` separates `facts` (each fact and milestone requires a non-empty
   `evidence` quote; absent milestone terms stay null), `missingInformation`, `ambiguities`,
   `risks` and `recommendations`; unknown model fields are stripped.
@@ -71,9 +72,13 @@ New directory `backend/src/services/ai/`:
     the response even for injected providers, and returns `{ analysis, meta }` where `meta`
     contains `source` ("text" | "project"), `projectId`, `agreementVersion`, `aiGenerated: true`,
     `readOnly: true`, `generatedAt` and `disclaimer`. No database writes.
-- `milestoneService.js` — planned Phase 3: calls AI for milestone skeleton + relative weights,
-  then computes exact `amountUnits` allocations with `BigInt` so the sum equals the requested
-  budget exactly.
+- `milestoneService.js` — **implemented (Phase 3)**. `suggestMilestones()` asks the model for
+  titles/descriptions/acceptance criteria/integer relative weights/due dates (no money amounts),
+  validates deadlines (future, ordered, <= expected completion), computes exact base-unit
+  allocations with `allocateMilestoneBudget()` in BigInt only (minimum 1 unit each; largest-
+  remainder distribution with earlier-index tie-break; impossible budget < count -> 422
+  `MILESTONE_ALLOCATION_IMPOSSIBLE`), and returns `{ suggestions, meta }` with
+  `readOnly: true` and `persisted: false`. No DB access or writes.
 - `riskService.js` — planned Phase 4: deterministic rules engine over real PostgreSQL records.
   Produces `riskLevel`, `score`, `factors[]` (each with evidence references to real record
   ids/values) and `recommendedActions[]`. Optional AI narrative is additive and clearly labelled;
@@ -93,7 +98,7 @@ New directory `backend/src/services/ai/`:
 |---|---|---|---|
 | GET | `/api/ai/status` | requireAuth | `{ configured, provider, model }` for UI gating |
 | POST | `/api/ai/agreements/analyze` | requireAuth (projectId additionally requires project access) | Analyse `{ text }` or `{ projectId }` (latest project agreement). Strict body schema: exactly one input, text 1–30,000 chars non-blank, projectId UUID, no extra keys. Returns `{ analysis: { summary, facts, missingInformation, ambiguities, risks, recommendations }, meta: { source, projectId, agreementVersion, aiGenerated, readOnly, generatedAt, disclaimer } }`. Facts require supporting evidence quotes. No DB writes. |
-| POST | `/api/ai/milestones/suggest` | requireAuth (freelancer/client/admin) | Suggest milestones from description, `budgetUnits`, deliverables, deadline, requirements |
+| POST | `/api/ai/milestones/suggest` | requireAuth | Strict body: `projectDescription` (10–5000), `deliverables` array (1–20), positive 64-bit `budgetUnits` base-unit string, `assetCode` (`USDC`/`XLM`), future `expectedCompletionDate` ISO, optional `clientRequirements` (<=3000). Returns `{ suggestions: { budgetUnits, sumUnits, assetCode, milestones[{title, description, acceptanceCriteria, amountUnits, dueAt}], assumptions }, meta: { aiGenerated, readOnly, persisted:false, generatedAt, disclaimer } }`. `sumUnits === budgetUnits` exactly; each amount > 0. Read-only; nothing persisted. |
 | POST | `/api/ai/risk/projects/:id/analyze` | requireAuth + project access | Deterministic risk assessment + optional AI narrative |
 | POST | `/api/ai/projects/:id/assistant` | requireAuth + project access | Read-only project Q&A with bounded conversation history |
 

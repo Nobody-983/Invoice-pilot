@@ -152,14 +152,14 @@ export const agreementAnalysisSchema = z.object({
     .default([]),
 });
 
-// Phase 3: raw AI proposal uses relative weights only. The backend allocates
-// exact BigInt base-unit amounts (see milestoneService in that phase) so the
-// model never controls final money values.
+// Phase 3: raw AI proposal uses relative integer weights only. The backend
+// allocates exact BigInt base-unit amounts (see milestoneService) so the model
+// never controls final money values and no floating-point math is used.
 export const milestoneAiSuggestionSchema = z.object({
   title: trimmedString(2, 200),
   description: trimmedString(0, 1000).default(''),
   acceptanceCriteria: trimmedString(2, 2000),
-  weight: z.number().positive().max(1_000_000),
+  weight: z.number().int().positive().max(1_000_000),
   dueAt: isoDateTimeSchema,
 });
 
@@ -172,11 +172,36 @@ export const milestoneAiProposalSchema = z.object({
 });
 
 const baseUnitPattern = /^\d+$/;
+const MAX_BASE_UNIT_AMOUNT = 9223372036854775807n; // PostgreSQL signed BIGINT max
 const isPositiveBaseUnit = (value) => baseUnitPattern.test(value) && BigInt(value) > 0n;
+const isPositiveBaseUnitWithinBigInt =
+  (value) =>
+  baseUnitPattern.test(value) &&
+  BigInt(value) > 0n &&
+  BigInt(value) <= MAX_BASE_UNIT_AMOUNT;
 
 const baseUnitString = z
   .string()
   .regex(baseUnitPattern, 'Expected an integer base-unit string');
+
+export const milestoneSuggestRequestSchema = z
+  .object({
+    projectDescription: trimmedString(10, AI_LIMITS.milestoneDescriptionMaxChars),
+    deliverables: z
+      .array(trimmedString(1, 500))
+      .min(1)
+      .max(AI_LIMITS.milestoneDeliverablesMax),
+    budgetUnits: baseUnitString.refine(isPositiveBaseUnitWithinBigInt, {
+      message: 'budgetUnits must be a positive 64-bit integer base-unit string',
+    }),
+    assetCode: z.enum(['USDC', 'XLM']).default('USDC'),
+    expectedCompletionDate: isoDateTimeSchema.refine(
+      (value) => Number.isFinite(Date.parse(value)) && Date.parse(value) > Date.now(),
+      { message: 'expectedCompletionDate must be a valid future date' }
+    ),
+    clientRequirements: trimmedString(0, AI_LIMITS.milestoneRequirementsMaxChars).default(''),
+  })
+  .strict();
 
 export const milestoneSuggestionSchema = z.object({
   title: trimmedString(2, 200),

@@ -2,15 +2,12 @@
 
 ## Current State (2026-12-22)
 
-Phase 2 (Agreement Intelligence backend) is COMPLETE and verified on the working tree. Phase 3
-(Milestone Assistant backend) has NOT been started and requires explicit user approval.
+Phase 3 (Milestone Assistant backend) is COMPLETE and verified on the working tree. Phase 4
+(Risk Intelligence) has NOT been started.
 
-- Git: branch `main`. Phase 2 code commit `16435c7` ("feat(ai): implement Phase 2 agreement
-  intelligence"); continuity doc follow-up records the hash.
-- Working tree: Phase 2 backend service/route/schema/test changes + continuity docs; no unrelated
-  application changes.
-- Backend test suite (actually executed after Phase 2):
-  `cd backend && npm test` -> **71 tests, 71 pass, 0 fail** (Phase 1: 58/58; baseline: 34/34).
+- Git: branch `main`; Phase 3 checkpoint commit records milestone assistant changes.
+- Backend test suite (actually executed after Phase 3):
+  `cd backend && npm test` -> **81 tests, 81 pass, 0 fail** (Phase 2: 71/71; Phase 1: 58/58).
 - No new dependencies; package.json / package-lock.json / Cargo files untouched.
 - No database migrations or schema changes; contracts untouched; frontend untouched.
 - No live Testnet/Mainnet transactions or paid AI calls performed.
@@ -78,23 +75,51 @@ Phase 2 (Agreement Intelligence backend) is COMPLETE and verified on the working
 
 ## Current Task
 
-Phase 2 finished; stopped as instructed. No task in progress.
+Phase 3 finished; Phase 4 (Risk Intelligence) is next.
 
 ## Incomplete Tasks
 
-- [ ] Phase 3: Milestone Assistant endpoint (`POST /api/ai/milestones/suggest`) + exact BigInt
-  allocation + tests
 - [ ] Phase 4: Project Risk Intelligence deterministic engine + endpoint + tests
 - [ ] Phase 5: Project Intelligence Assistant read-only endpoint + ownership/isolation tests
 - [ ] Phase 6: Frontend integration (API client + 4 AI panels in existing pages)
 - [ ] Phase 7: Full verification, frontend build, update existing project docs, final checkpoints
 
+### Phase 3 — Milestone Assistant backend (2026-12-22)
+- [x] Added `backend/src/services/ai/milestoneService.js`
+  - `allocateMilestoneBudget(budgetUnits, weights)` pure BigInt-only deterministic allocation:
+    reserves 1 base unit per milestone, allocates remainder by integer weights, distributes
+    indivisible leftover by largest remainder with earlier-index tie-break; asserts exact sum
+    equals budget and all amounts > 0; rejects budget < milestone count with 422
+    `MILESTONE_ALLOCATION_IMPOSSIBLE`; rejects invalid budgets/weights with 400.
+  - `MILESTONE_SYSTEM_PROMPT` / `buildMilestoneUserPrompt` treat brief content as untrusted
+    JSON data; AI returns integer weights only, never money amounts.
+  - `suggestMilestones()` validates proposal shape, due dates (future, ordered, <= completion),
+    computes amounts server-side, re-validates against `milestoneSuggestionResultSchema`, returns
+    `{ suggestions, meta: { aiGenerated, readOnly, persisted: false, generatedAt, disclaimer } }`.
+- [x] Updated `backend/src/services/ai/schemas.js`
+  - `milestoneAiSuggestionSchema.weight` requires positive integer (1–1,000,000).
+  - Added strict `milestoneSuggestRequestSchema` with bounded description/deliverables/
+    clientRequirements, positive 64-bit base-unit budget string, asset enum, future completion
+    date, no extra keys.
+- [x] Added `POST /api/ai/milestones/suggest` in `backend/src/routes/ai.js` behind existing auth
+  + dedicated AI limiter; no DB queries or writes.
+- [x] Tests:
+  - `backend/test/ai.test.js`: added 9 tests (BigInt exactness incl. values beyond
+    MAX_SAFE_INTEGER, determinism/tie-break, impossible/invalid allocation inputs, request
+    schema bounds, prompt security framing, service success/meta, invalid shape/deadlines/
+    impossible budget/provider failure, HTTP validation, mocked model success, error mapping and
+    unconfigured provider). File total 43 tests.
+  - `backend/test/api.test.js`: added end-to-end test with mocked provider verifying exact
+    allocation and no new project/milestone rows; file total 15 tests.
+- [x] Full backend suite: 81/81 passing.
+
 ## Files Changed for InvoicePilot 2.0
 
-New (Phase 1 + Phase 2):
+New (Phase 1 + Phase 2 + Phase 3):
 - `backend/src/services/ai/provider.js`
 - `backend/src/services/ai/schemas.js`
 - `backend/src/services/ai/agreementService.js` (Phase 2)
+- `backend/src/services/ai/milestoneService.js` (Phase 3)
 - `backend/src/services/ai/projectAccessService.js` (Phase 2)
 - `backend/src/routes/ai.js`
 - `backend/test/ai.test.js`
@@ -126,7 +151,8 @@ Modified (Phase 1 + Phase 2):
 | `cd backend && npm test` (after Phase 1) | 58/58 pass |
 | `cd backend && node --test test/ai.test.js` (after Phase 2 unit/route tests) | 34/34 pass |
 | `cd backend && node --test test/api.test.js` (after Phase 2 integration test) | 14/14 pass |
-| `cd backend && npm test` (after Phase 2) | **71/71 pass, 0 fail** (duration ~7.6s) |
+| `cd backend && npm test` (after Phase 2) | **71/71 pass, 0 fail** |
+| `cd backend && npm test` (after Phase 3) | **81/81 pass, 0 fail** (duration ~7.2s) |
 
 ## Known Issues / Security Notes
 
@@ -143,9 +169,9 @@ Modified (Phase 1 + Phase 2):
    only dev-verified.
 6. Rate limiter storage is in-memory per backend process (same as Phase 1 note).
 
-## Next Task (awaiting approval)
+## Next Task
 
-Implement Phase 3 only: `POST /api/ai/milestones/suggest` using `milestoneAiProposalSchema` and
-`milestoneSuggestionResultSchema`, native `fetch` provider via existing AI service, exact BigInt
-budget allocation with remainder handling, strict input validation, mocked-provider tests, then
-update docs and re-run full suite. Do not start Phase 4 automatically.
+Implement Phase 4: deterministic Project Risk Intelligence over authorized project records,
+`POST /api/ai/risk/projects/:id/analyze`, optional supplement-only AI narrative, read-only and
+project-authorization enforced; then Phase 5 and frontend/phase 7 continue without approval
+gates per user instruction.

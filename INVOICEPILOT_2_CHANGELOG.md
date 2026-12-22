@@ -77,3 +77,21 @@ All meaningful InvoicePilot 2.0 implementation changes, newest last.
 - Git checkpoint commit: `16435c7` — "feat(ai): implement Phase 2 agreement intelligence".
 - Git diff reviewed: no secret patterns in added lines, no `.env`/manifest/contract/migration/
   frontend changes.
+
+## 2026-12-22 — Phase 3: Milestone Assistant backend
+
+- `backend/src/services/ai/milestoneService.js` (new): untrusted-brief prompt, integer-weight
+  AI proposal contract, deterministic BigInt `allocateMilestoneBudget()` (min 1 unit each,
+  largest-remainder leftover with earlier-index tie-break, exact sum invariant), deadline
+  validation, re-validation, read-only meta. Impossible budget (< milestone count) returns 422
+  `MILESTONE_ALLOCATION_IMPOSSIBLE`; invalid inputs return 400.
+- `backend/src/services/ai/schemas.js`: weight now positive integer 1–1,000,000; added strict
+  `milestoneSuggestRequestSchema` with 64-bit base-unit budget bound.
+- `backend/src/routes/ai.js`: added `POST /api/ai/milestones/suggest` behind auth + AI limiter.
+- `backend/test/ai.test.js`: +9 tests (BigInt exactness beyond Number safe range, determinism,
+  impossible/invalid allocations, schema bounds, prompt framing, service and HTTP behavior,
+  invalid output/deadlines, provider failure, unconfigured provider).
+- `backend/test/api.test.js`: +1 integration test verifying exact allocation and no new project
+  or milestone rows.
+- Full backend suite: 81/81 passing; docs updated; frontend/dependencies/migrations/contracts
+  untouched.

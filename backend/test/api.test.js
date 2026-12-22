@@ -1598,3 +1598,93 @@ test('AI agreement analysis enforces ownership, handles text and project input, 
     await new Promise((resolve) => aiServer.close(resolve));
   }
 });
+
+test('AI milestone suggestions allocate exactly and never create project or milestone rows', async () => {
+  const before = await pool.query(
+    `SELECT (SELECT COUNT(*)::int FROM projects) AS projects,
+            (SELECT COUNT(*)::int FROM milestones) AS milestones`
+  );
+  const future = (days) => new Date(Date.now() + days * 86400000).toISOString();
+  const proposal = {
+    milestones: [
+      {
+        title: 'Discovery & plan',
+        description: 'Requirements and technical plan.',
+        acceptanceCriteria: 'Signed-off scope and delivery plan.',
+        weight: 1,
+        dueAt: future(10),
+      },
+      {
+        title: 'Implementation',
+        description: 'Build the deliverables.',
+        acceptanceCriteria: 'All agreed deliverables work on staging.',
+        weight: 2,
+        dueAt: future(30),
+      },
+      {
+        title: 'Handover',
+        description: 'Documentation and final handover.',
+        acceptanceCriteria: 'Repository and docs handed over.',
+        weight: 1,
+        dueAt: future(45),
+      },
+    ],
+    assumptions: ['Timeline assumes timely client feedback.'],
+  };
+
+  const mockProvider = {
+    getStatus: () => ({ configured: true, provider: 'openai-compatible', model: 'mock-milestones' }),
+    generateStructured: async () => JSON.parse(JSON.stringify(proposal)),
+  };
+  const appWithAi = createApp({
+    aiProvider: mockProvider,
+    aiRateLimit: { max: 100, windowMs: 60_000 },
+  });
+  const aiServer = http.createServer(appWithAi);
+  await new Promise((resolve) => aiServer.listen(0, '127.0.0.1', resolve));
+  const aiBaseUrl = `http://127.0.0.1:${aiServer.address().port}`;
+
+  try {
+    const noAuth = await fetch(`${aiBaseUrl}/api/ai/milestones/suggest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(noAuth.status, 401);
+
+    const res = await fetch(`${aiBaseUrl}/api/ai/milestones/suggest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freelancerToken}`,
+      },
+      body: JSON.stringify({
+        projectDescription: 'Build and hand over a small marketing website.',
+        deliverables: ['Marketing website', 'Documentation'],
+        budgetUnits: U(100), // 100 USDC in base units
+        assetCode: 'USDC',
+        expectedCompletionDate: future(60),
+        clientRequirements: 'Responsive and accessible.',
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.suggestions.budgetUnits, U(100));
+    assert.equal(body.suggestions.sumUnits, U(100));
+    assert.equal(
+      body.suggestions.milestones.reduce((sum, m) => sum + BigInt(m.amountUnits), 0n).toString(),
+      U(100)
+    );
+    assert.ok(body.suggestions.milestones.every((m) => BigInt(m.amountUnits) > 0n));
+    assert.equal(body.meta.readOnly, true);
+    assert.equal(body.meta.persisted, false);
+
+    const after = await pool.query(
+      `SELECT (SELECT COUNT(*)::int FROM projects) AS projects,
+              (SELECT COUNT(*)::int FROM milestones) AS milestones`
+    );
+    assert.deepEqual(after.rows[0], before.rows[0]);
+  } finally {
+    await new Promise((resolve) => aiServer.close(resolve));
+  }
+});
