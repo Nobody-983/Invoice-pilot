@@ -2,18 +2,21 @@
 
 ## Current State (2026-12-22)
 
-Phase 6 (frontend integration) is COMPLETE and the production build passes. Phase 7 (final
-verification/documentation) is next.
+InvoicePilot 2.0 Phases 1–7 are COMPLETE. Final verification passed: backend 98/98 tests,
+frontend production build succeeds, and browser smoke tests passed for all four AI panels with a
+mocked provider and for disabled-provider states. README and all continuity docs are updated.
 
-- Git: branch `main`; Phase 6 checkpoint commit records frontend changes.
-- Backend test suite last executed after Phase 5: **98/98 pass, 0 fail** (unchanged backend in
-  Phase 6; final re-run in Phase 7).
-- Frontend production build executed after Phase 6:
-  `cd frontend && npm run build` -> success, 3045 modules transformed (existing chunk-size
-  warning only, no errors).
+- Git: branch `main`; Phase 7 final verification commit follows Phase 6 checkpoint `d8a288f`.
+  All phase checkpoints are committed separately; working tree clean after Phase 7 commit.
+- Backend test suite (final): `cd backend && npm test` -> **98 tests, 98 pass, 0 fail**.
+- Frontend production build (final): `cd frontend && npm run build` -> success, 3045 modules
+  transformed.
+- Browser smoke (2026-12-22, test DB + mocked provider / AI disabled): all four AI panels render
+  and function; disabled states verified; deterministic risk works without AI.
 - No new dependencies; package.json / package-lock.json / Cargo files untouched.
-- No database migrations or schema changes; contracts untouched; frontend untouched.
-- No live Testnet/Mainnet transactions or paid AI calls performed.
+- No database migrations or schema changes; contracts untouched.
+- No live Testnet/Mainnet transactions or paid AI calls performed; existing user dev servers on
+  ports 4000/5173 were left untouched.
 
 ## Completed Tasks
 
@@ -78,12 +81,30 @@ verification/documentation) is next.
 
 ## Current Task
 
-Phase 6 finished; Phase 7 (final verification + README/docs update) is next.
+All authorized Phase 3–7 work is complete. No task in progress.
 
 ## Incomplete Tasks
 
-- [ ] Phase 7: Full verification, frontend build, update existing project docs/README, final
-  checkpoints.
+- None in the authorized InvoicePilot 2.0 scope (Phases 0–7 complete).
+
+### Phase 7 — Final verification and documentation (2026-12-22)
+- [x] Re-ran full backend suite: 98/98 passing.
+- [x] Re-ran frontend production build: success (3045 modules transformed; only existing
+  chunk-size warning).
+- [x] Browser smoke test with mocked provider on test DB (separate backend port 4100 / Vite
+  port 5174; existing user servers on 4000/5173 untouched): Agreement Intelligence facts/quotes/
+  sections, Milestone Assistant suggestion + exact budget label + manual apply into form,
+  Risk Intelligence deterministic factors + supplemental AI narrative, Project Assistant reply.
+- [x] Browser smoke test with `AI_PROVIDER=none`: disabled notices on Agreement Intelligence,
+  Milestone Assistant and Project Assistant; deterministic Risk Intelligence still works and
+  displays the AI-narrative-disabled note.
+- [x] Security review: AI routes use existing auth + per-user limiter + project authorization;
+  no AI route has DB write paths (snapshot tests); no API keys in frontend/VITE vars; no
+  wallet signing/financial authority in AI code; secret scan of diff clean; existing financial
+  workflow tests still pass.
+- [x] Updated `README.md` with InvoicePilot 2.0 status, setup, env vars, AI config, endpoints,
+  test commands/results and known limitations.
+- [x] Updated all five continuity documents.
 
 ### Phase 6 — Frontend integration (2026-12-22)
 - [x] Added API client methods in `frontend/src/services/api.js`: `aiStatus`,
@@ -202,7 +223,7 @@ Phase 6 finished; Phase 7 (final verification + README/docs update) is next.
 
 ## Files Changed for InvoicePilot 2.0
 
-New (Phase 1 + Phase 2 + Phase 3):
+New (Phase 1–6):
 - `backend/src/services/ai/provider.js`
 - `backend/src/services/ai/schemas.js`
 - `backend/src/services/ai/agreementService.js` (Phase 2)
@@ -212,21 +233,29 @@ New (Phase 1 + Phase 2 + Phase 3):
 - `backend/src/services/ai/projectAccessService.js` (Phase 2)
 - `backend/src/routes/ai.js`
 - `backend/test/ai.test.js`
+- `frontend/src/components/ai/AiShared.jsx`
+- `frontend/src/components/ai/AgreementIntelligencePanel.jsx`
+- `frontend/src/components/ai/MilestoneAssistantPanel.jsx`
+- `frontend/src/components/ai/ProjectRiskPanel.jsx`
+- `frontend/src/components/ai/ProjectAssistantPanel.jsx`
 - `INVOICEPILOT_2_ROADMAP.md`
 - `INVOICEPILOT_2_PROGRESS.md`
 - `INVOICEPILOT_2_ARCHITECTURE.md`
 - `INVOICEPILOT_2_HANDOFF.md`
 - `INVOICEPILOT_2_CHANGELOG.md`
 
-Modified (Phase 1 + Phase 2):
+Modified (Phase 1–7):
 - `backend/src/config/env.js` (AI config block + bounded int helper)
 - `backend/src/app.js` (mount `/api/ai`, DI options)
 - `backend/src/middleware/errorHandler.js` (optional `code` + `Retry-After` on AppError)
 - `backend/test/env-validation.test.js` (AI config tests)
-- `backend/test/api.test.js` (Phase 2 end-to-end AI agreement test)
-- `.env.example` (Phase 1: secret placeholder restored; AI env template section added)
-- `backend/src/routes/ai.js` (Phase 2 route)
-- `backend/src/services/ai/schemas.js` (Phase 2 schema updates)
+- `backend/test/api.test.js` (AI integration tests)
+- `frontend/src/services/api.js` (AI client methods)
+- `frontend/src/pages/AgreementEditorPage.jsx` (Agreement Intelligence panel)
+- `frontend/src/pages/ProjectCreationPage.jsx` (Milestone Assistant panel + apply handler)
+- `frontend/src/pages/ProjectWorkspacePage.jsx` (Risk + Assistant panels)
+- `.env.example` (secret placeholder restored; AI env template section added)
+- `README.md` (setup, env, AI config, endpoints, tests, status, limitations)
 
 ## Database Changes
 
@@ -245,6 +274,10 @@ Modified (Phase 1 + Phase 2):
 | `cd backend && npm test` (after Phase 4) | **92/92 pass, 0 fail** |
 | `cd backend && npm test` (after Phase 5) | **98/98 pass, 0 fail** |
 | `cd frontend && npm run build` (after Phase 6) | success, 3045 modules transformed (~8.6s) |
+| `cd backend && npm test` (final Phase 7) | **98/98 pass, 0 fail** (~7.2s) |
+| `cd frontend && npm run build` (final Phase 7) | success, 3045 modules transformed (~7.4s) |
+| Browser smoke (mock provider, 4 panels) | all four panels verified in UI |
+| Browser smoke (`AI_PROVIDER=none`) | 3 panels show disabled notice; deterministic risk works |
 
 ## Known Issues / Security Notes
 
@@ -255,15 +288,22 @@ Modified (Phase 1 + Phase 2):
 3. Evidence quotes are required by contract and prompt, but the server cannot prove a quote is
    verbatim from the source; the response labels the analysis AI-generated with a verify
    disclaimer. Future UI must present facts as AI-extracted and never auto-accept.
-4. Existing project docs still say 19/19 tests and omit migration 004; fix in Phase 7.
-5. Existing known limitations unchanged: targeted jobs only, review window expiry cannot
+3. Legacy `PROJECT_ARCHITECTURE.md` and `PROJECT_PROGRESS.md` reflect the pre-2.0 snapshot and
+   are superseded by the `INVOICEPILOT_2_*.md` continuity docs and the updated README.
+4. AI browser smoke used a mocked provider on the test database; a real provider key was not
+   configured and no paid API call was made. Live provider output quality/behaviour remains
+   operator-dependent.
+5. Frontend production build reports the pre-existing large-chunk warning (index bundle
+   ~925 kB); no build errors. Code-splitting is optional future optimization, not required for
+   functionality.
+6. Existing known limitations unchanged: targeted jobs only, review window expiry cannot
    auto-dispute on-chain, local file storage, external wallet auth-entry signing for extensions
    only dev-verified.
-6. Rate limiter storage is in-memory per backend process (same as Phase 1 note).
+7. Rate limiter storage is in-memory per backend process (same as Phase 1 note).
 
 ## Next Task
 
-Phase 7: final verification (full backend test run, frontend build, security/diff review,
-frontend disabled/mock smoke check if feasible), update README with accurate setup, environment
-variables, AI configuration, endpoints, tests and current status, update all continuity docs
-with final commit hashes, commit Phase 7 cleanly.
+No remaining work in the authorized InvoicePilot 2.0 scope. Optional future work (requires a new
+instruction/approval): configure a real server-side AI provider for manual validation, add a
+persistent/audit table for AI runs if desired, or add shared-store rate limiting for multi-instance
+deployments. See `INVOICEPILOT_2_HANDOFF.md` for resume details.

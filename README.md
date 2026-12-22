@@ -1,11 +1,19 @@
 # InvoicePilot
 
 InvoicePilot is a non-custodial freelance project and payment-protection platform on **Stellar Testnet**.
-Employers deposit **USDC** into a Soroban smart-contract escrow **before work begins**. Freelancers
+Employers deposit **USDC/XLM** into a Soroban smart-contract escrow **before work begins**. Freelancers
 accept funded jobs, submit deliverables with files/links and an on-chain evidence hash, and employers
 release payment only after approving the work. InvoicePilot also provides SEP-10 wallet-only auth,
 professional invoices with PDFs, dispute mediation, mutual deadline extensions, and persistent
 employer–freelancer messaging.
+
+**InvoicePilot 2.0 adds an optional, server-side AI intelligence layer** (Agreement Intelligence,
+Milestone Assistant, deterministic Project Risk Intelligence and a read-only Project Assistant).
+The existing Stellar/Soroban escrow remains the sole financial authority: AI never signs transactions,
+funds/releases/refunds escrow, approves milestones, resolves disputes or modifies project/financial
+records. AI is disabled by default (`AI_PROVIDER=none`) and the app works normally without it. See
+`INVOICEPILOT_2_ARCHITECTURE.md`, `INVOICEPILOT_2_PROGRESS.md` and `INVOICEPILOT_2_HANDOFF.md` for the
+full InvoicePilot 2.0 implementation record.
 
 ## The problem it solves
 
@@ -93,14 +101,19 @@ frontend input. A user can select their workspace role in Wallet & Settings; bac
 ## Technology stack
 
 - **Frontend**: React 18, Vite, Tailwind CSS, React Router, Framer Motion, Three.js, Lucide icons,
-  `@stellar/stellar-sdk` (v17), `@creit.tech/stellar-wallets-kit`, axios, qrcode.
-- **Backend**: Node.js (ES modules), Express, PostgreSQL, Zod validation, JWT sessions,
-  express-rate-limit, `@stellar/stellar-sdk` (v14), PDFKit, qrcode.
-- **Smart contract**: Rust + Soroban SDK 30 (`contracts/src/lib.rs`).
+  `@stellar/stellar-sdk` (v17), `@creit.tech/stellar-wallets-kit`, axios, qrcode. The four AI panels
+  live under `frontend/src/components/ai/`.
+- **Backend**: Node.js 22+ (ES modules), Express, PostgreSQL, Zod validation, JWT sessions,
+  express-rate-limit, `@stellar/stellar-sdk` (v14), PDFKit, qrcode. AI uses native `fetch` with
+  replaceable `openai-compatible` / `anthropic` adapters — no AI SDK dependency. All AI routes live
+  under `/api/ai` and are read-only/stateless.
+- **Smart contract**: Rust + Soroban SDK 30 (`contracts/src/lib.rs`); unchanged in InvoicePilot 2.0.
 - **Database migrations**:
   - `database/migrations/001_initial_schema.sql`
   - `database/migrations/002_wallet_auth_and_invoices.sql`
-  - `database/migrations/003_jobs_submissions_messaging_extensions.sql` (new)
+  - `database/migrations/003_jobs_submissions_messaging_extensions.sql`
+  - `database/migrations/004_project_deletion_requests.sql`
+  - No migration was added for InvoicePilot 2.0 AI features.
 
 ## Security model
 
@@ -128,12 +141,29 @@ frontend input. A user can select their workspace role in Wallet & Settings; bac
   current state.
 - **Escrow state consistency**: DB deadlines are synchronised from on-chain state after revision or
   extension execution.
+- **AI is an intelligence layer, never a financial authority**: no AI code path calls Stellar
+  transaction builders, contract submission, escrow/milestone approval, refund, dispute resolution
+  or any DB write. AI endpoints are read-only and verified by database snapshot tests.
+- **AI keys stay server-side**: AI configuration lives only in backend environment variables
+  (`AI_API_KEY`, etc.), never in `VITE_*` variables, frontend code, API responses or logs. The
+  `/api/ai/status` endpoint returns only `{ configured, provider, model }` through a strict schema.
+- **AI prompt-injection and output controls**: supplied agreements, project briefs, snapshots and
+  chat messages are treated as untrusted JSON data with explicit anti-injection system rules;
+  responses are JSON-parsed and Zod-validated with bounded strings/arrays and unknown fields
+  stripped; errors are sanitized (`AI_NOT_CONFIGURED`, `AI_PROVIDER_ERROR`, `AI_RATE_LIMITED`,
+  `AI_TIMEOUT`, `AI_INVALID_RESPONSE`) without echoing raw model output or provider bodies.
+- **AI authorization and rate limiting**: every `/api/ai` route requires a valid session and passes
+  through a dedicated per-user AI rate limiter; project-scoped routes reuse the existing project
+  participant/platform-role authorization and enforce it before loading data or calling the
+  provider. Milestone budget allocations are performed server-side in BigInt and must sum exactly
+  to the supplied budget; risk scores are computed by deterministic rules, with any AI narrative
+  strictly supplemental.
 
 ## Installation & running
 
-Prerequisites: Node.js 22+ (this host has Node 26 under `~/.nvm/versions/node/v26.15.1/bin`; ensure
-`node -v` reports 22+ before running tests/scripts), PostgreSQL 15+, npm. Rust toolchain only needed
-for contract tests.
+Prerequisites: Node.js 22+ (verified with Node v22.24.0), PostgreSQL 15+, npm. Rust toolchain only
+needed for contract tests. The existing dependency set covers InvoicePilot 2.0; no new packages are
+required for the AI features.
 
 ```bash
 cd /home/acknowlege/Desktop/invoicepilot
@@ -143,13 +173,15 @@ cp .env.example backend/.env
 cp frontend/.env.example frontend/.env
 # Fill backend/.env with DATABASE_URL, JWT_SECRET, STELLAR_AUTH_SERVER_SECRET,
 # STELLAR_ESCROW_CONTRACT_ID, STELLAR_RESOLVER_PUBLIC_KEY, asset addresses.
+# AI is optional: leave AI_PROVIDER=none to disable AI features (default), or configure
+# AI_PROVIDER, AI_API_KEY, AI_MODEL and optional AI_BASE_URL/AI_TIMEOUT_MS/... server-side only.
 # Fill frontend/.env with VITE_API_URL, VITE_ESCROW_CONTRACT_ID, VITE_USDC_ISSUER, network values.
 # Only public Testnet values belong in VITE_* variables.
 
 # 2. Backend
 cd backend
 npm install
-npm run migrate     # applies migrations 001, 002, 003 (idempotent)
+npm run migrate     # applies migrations 001-004 (idempotent)
 npm run seed        # optional demo data
 npm run dev         # http://localhost:4000
 
@@ -158,6 +190,13 @@ cd ../frontend
 npm install
 npm run dev         # http://localhost:5173
 ```
+
+For production, set the same backend environment variables in the hosting dashboard, run
+`npm run migrate` once against the production database with approval, use a persistent upload
+directory (`UPLOAD_DIR`) for submissions, and configure `FRONTEND_URL` to the exact frontend origin
+without a trailing slash. To deploy AI features, set `AI_PROVIDER` (`openai-compatible` or
+`anthropic`), `AI_API_KEY`, `AI_MODEL`, and optionally `AI_BASE_URL`; keep `AI_PROVIDER=none` until
+provider credentials are ready.
 
 Open `http://localhost:5173`, click **Connect Stellar Wallet** and approve the SEP-10 challenge in
 Freighter/Albedo/xBull. In local development builds only, **Local development options → Connect Dev
@@ -175,11 +214,21 @@ Backend (`backend/.env`):
 - `STELLAR_NETWORK`, `STELLAR_RPC_URL`, `STELLAR_HORIZON_URL`, `STELLAR_NETWORK_PASSPHRASE`
 - `STELLAR_XLM_SAC_ADDRESS`, `STELLAR_USDC_ISSUER`, `STELLAR_USDC_SAC_ADDRESS`
 - Optional: `UPLOAD_DIR` (defaults to `backend/uploads`, gitignored)
+- Optional AI configuration (backend only; default AI disabled):
+  - `AI_PROVIDER` — `none` (default) | `openai-compatible` | `anthropic`
+  - `AI_API_KEY` — provider API key (never commit; never expose in frontend)
+  - `AI_MODEL` — model identifier
+  - `AI_BASE_URL` — optional provider base URL (HTTPS required; loopback HTTP allowed only in dev)
+  - `AI_TIMEOUT_MS` — default 20000 (bounded)
+  - `AI_MAX_OUTPUT_TOKENS` — default 2000 (bounded)
+  - `AI_RATE_LIMIT_PER_15_MIN` — default 20 requests per user (dedicated AI limiter)
+  - Invalid values fall back to the disabled default; the app still starts normally.
 
 Frontend (`frontend/.env`):
 - `VITE_API_URL`
 - `VITE_STELLAR_NETWORK`, `VITE_STELLAR_NETWORK_PASSPHRASE`
 - `VITE_ESCROW_CONTRACT_ID`, `VITE_USDC_ISSUER`
+- No AI keys or AI provider settings belong in frontend variables.
 
 ### Stellar Testnet configuration (already deployed)
 
@@ -190,6 +239,42 @@ Frontend (`frontend/.env`):
 - USDC SAC: `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`
 
 The existing deployed contract was reused; no redeployment was performed.
+
+## InvoicePilot 2.0 AI intelligence features (optional, read-only)
+
+All AI endpoints require the normal Bearer wallet session and pass through a dedicated per-user AI
+rate limiter. When `AI_PROVIDER=none` (default), `/api/ai/status` reports `configured: false`, the
+three AI-generation panels show a clear disabled notice, and the deterministic Risk Intelligence
+panel still works.
+
+- **Agreement Intelligence** (`POST /api/ai/agreements/analyze`): accepts either `{ text }` (up to
+  30,000 chars, non-blank) or `{ projectId }` (authorized participant/platform role; latest
+  agreement loaded server-side). Returns extracted facts with supporting evidence quotes, missing
+  information, ambiguities, risks and separately labeled AI recommendations, plus a read-only
+  disclaimer. Never accepts, edits, signs or saves the agreement.
+- **Milestone Assistant** (`POST /api/ai/milestones/suggest`): accepts project description,
+  deliverables, `budgetUnits` (base-unit string), `assetCode`, future completion date and optional
+  client requirements. The model returns milestone text and integer relative weights only; the
+  backend computes exact allocations in BigInt with deterministic largest-remainder distribution
+  so amounts are positive and sum exactly to `budgetUnits`. Suggestions return to the UI and are
+  only copied into the editable project form after an explicit "Apply suggestions to form" click.
+  Nothing is persisted or created by the endpoint.
+- **Project Risk Intelligence** (`POST /api/ai/risk/projects/:id/analyze`): deterministic rules over
+  real project records produce risk score (0–100), level (LOW/MEDIUM/HIGH/CRITICAL), factors with
+  observed facts + inferred risk + recommendation, and recommended actions for agreement gaps,
+  unsecured payment, overdue/approaching deadlines, missing submissions, revisions, review delays,
+  disputes and overdue invoices. Optional AI explanation is supplemental only and never changes
+  the score; provider failures never fail the endpoint.
+- **Project Assistant** (`POST /api/ai/projects/:id/assistant`): read-only chat over a minimal
+  authorized project snapshot (no wallet addresses, user ids, client names, file contents or other
+  projects). Messages are bounded (1–10, last must be user, per-message/total character caps);
+  answers state when information is unavailable and cannot execute actions or access other projects.
+
+Frontend integration: `AgreementIntelligencePanel` in the Agreement Editor, `MilestoneAssistantPanel`
+in Project Creation, and `ProjectRiskPanel` + `ProjectAssistantPanel` in the Project Workspace. Each
+panel has loading, empty, error/retry, success and (where applicable) disabled states and labels
+AI-generated content. No AI feature can sign, fund, release, refund, approve milestones, resolve
+disputes or alter escrow state.
 
 ## API overview (new/changed endpoints)
 
@@ -210,24 +295,40 @@ New authenticated endpoints:
   `POST /api/extensions/:id/respond`, `POST /api/extensions/:id/cancel`,
   `POST /api/extensions/:id/prepare`, `POST /api/extensions/:id/sign`,
   `POST /api/extensions/:id/confirm`
+- AI intelligence (InvoicePilot 2.0, read-only): `GET /api/ai/status`,
+  `POST /api/ai/agreements/analyze`, `POST /api/ai/milestones/suggest`,
+  `POST /api/ai/risk/projects/:id/analyze`, `POST /api/ai/projects/:id/assistant`
 
 Existing escrow, milestone, dispute, invoice, analytics and Stellar endpoints remain available.
+The full request/response contracts and error codes are documented in
+`INVOICEPILOT_2_ARCHITECTURE.md`.
 
 ## Tests and verification (actual results)
 
+InvoicePilot 2.0 verification performed on 2026-12-22 (all AI provider calls mocked; no paid API
+calls, no Testnet/Mainnet transactions):
+
 ```bash
 cd backend && npm test
-# 19/19 passing — auth, session, project/agreement guards, employer jobs & funded acceptance,
-# secure file upload/download authorization, submissions/history, revision flow, mutual extension
-# rules, messaging per-pair authorization/unread, review-window expiry without auto-pay/refund,
-# role dashboards, invoice math/lifecycle, Stellar verification helpers.
-
-cd contracts && cargo test
-# 12/12 passing — funding, release, refund, deadline checks, extension auth, dispute/resolve,
-# revision allowance, duplicate protection, unauthorized access.
+# 98/98 passing — existing auth/session/project/agreement/escrow/invoice/dashboard/Stellar tests
+# plus 58 AI tests and 17 API integration tests covering:
+# - AI provider adapter request/response shapes, structured-output validation, timeouts, 429
+#   Retry-After, sanitized errors, disabled default, strict status non-leakage
+# - Agreement Intelligence limits, untrusted-input framing, fact-vs-recommendation separation,
+#   evidence-required facts, ownership 403 and no-write snapshot
+# - Milestone budget exact BigInt invariants (including > Number.MAX_SAFE_INTEGER), remainder
+#   determinism, impossible-budget 422, deadline validation, no project/milestone row creation
+# - Deterministic risk rules, score thresholds/cap, narrative supplement-only isolation,
+#   ownership, provider failure fallback and no-write snapshot
+# - Project Assistant request bounds, snapshot privacy whitelist, prompt-injection framing,
+#   ownership/data-isolation, read-only errors and no-write snapshot
 
 cd frontend && npm run build
-# Production build succeeds.
+# Production build succeeds (3045 modules transformed; existing chunk-size warning only).
+
+cd contracts && cargo test
+# Existing Soroban contract suite (12 tests) was left unchanged in InvoicePilot 2.0; run it to
+# verify the contract locally if the Rust toolchain is available.
 
 cd backend && npm run e2e
 # Real Stellar Testnet E2E passed (latest run 2026-12-19T19:54:23Z):
@@ -244,6 +345,16 @@ cd backend && node scripts/e2e-extension-live.mjs
 ```
 
 Browser verification against the running dev servers confirmed (latest run):
+- **InvoicePilot 2.0 AI UI smoke test (2026-12-22, mocked provider + test DB):** all four
+  frontend panels were exercised in a browser: Agreement Intelligence rendered extracted facts
+  with evidence quotes plus separated missing/ambiguity/risk/recommendation sections; Milestone
+  Assistant generated suggestions, displayed the exact-budget check and copied them into the
+  editable form only after clicking "Apply suggestions to form" (no project created); Risk
+  Intelligence displayed deterministic factors/observed facts plus the supplemental AI
+  explanation; Project Assistant answered via quick prompt. With `AI_PROVIDER=none`, Agreement
+  Intelligence, Milestone Assistant and Project Assistant showed disabled notices while
+  deterministic Risk Intelligence still produced a complete assessment.
+- Pre-2.0 browser/Testnet verification (latest run):
 - Dev-wallet SEP-10 login works after fixing classic operation-source envelope signing.
 - Employer role switch, job posting, automatic Friendbot activation of an unfunded Testnet wallet,
   and real on-chain XLM escrow funding through the UI:
@@ -308,5 +419,15 @@ Browser verification against the running dev servers confirmed (latest run):
 - **USDC on Testnet** requires a trustline and a funded balance. Ephemeral dev wallets are Friendbot
   funded with XLM only; choose XLM for a quick dev-wallet demo or use a pre-funded USDC Testnet wallet
   for the USDC demo.
+- **AI provider disabled by default**: no live provider key is configured in this repository;
+  automated tests use mocked providers. Real provider behaviour depends on the configured model and
+  endpoint. AI panels show a disabled notice until an operator configures server-side provider
+  credentials.
+- **AI output limitations**: agreement evidence quotes are required by schema/prompt and labelled as
+  AI-extracted for verification; the server cannot semantically prove a quote is verbatim. Risk
+  scoring is deterministic and authoritative; AI narrative is supplemental only and never changes
+  the score. Prompt-injection defenses are layered but not a substitute for server-side read-only
+  authorization, schema validation and the absence of financial write paths.
+- **AI rate limiting** uses express-rate-limit in-memory storage per backend process; horizontally
+  scaled deployments would need a shared store for global per-user limits.
 - Legacy pre-migration user rows remain with placeholder wallet addresses and cannot authenticate.
-# Invoice-pilot
