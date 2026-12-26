@@ -2366,6 +2366,83 @@ test('risk narrative is supplement-only, validated and never changes assessment'
   );
 });
 
+test('generateRiskNarrative falls back to generateText when the provider returns non-JSON text', async () => {
+  const assessment = {
+    riskLevel: 'LOW',
+    score: 15,
+    summary: 'Deterministic risk score 15/100 (LOW) from 1 factor(s). Highest-severity factors: Review window expired.',
+    factors: [],
+  };
+  let generateTextCalled = false;
+  const provider = {
+    getStatus: () => ({ configured: true, provider: 'gemini', model: 'gemini-1.5-flash' }),
+    // Simulates Gemini returning conversational text: generateStructured()
+    // rejects it because it is not valid JSON.
+    generateStructured: async () => {
+      throw new AiError(AI_ERROR_CODES.INVALID_RESPONSE, 'AI response was not valid JSON.', {
+        statusCode: 502,
+      });
+    },
+    generateText: async () => {
+      generateTextCalled = true;
+      return 'The assessment indicates low overall risk. Confirm escrow funding before delivery continues.';
+    },
+  };
+
+  const narrative = await generateRiskNarrative({ aiProvider: provider, assessment });
+  assert.ok(generateTextCalled, 'generateText should be used when structured output is not JSON');
+  assert.equal(
+    narrative.summary,
+    'The assessment indicates low overall risk. Confirm escrow funding before delivery continues.'
+  );
+  assert.deepEqual(narrative.prioritizedActions, []);
+});
+
+test('generateRiskNarrative still rejects when generateText is unavailable', async () => {
+  const assessment = {
+    riskLevel: 'LOW',
+    score: 15,
+    summary: 'Deterministic risk score 15/100 (LOW) from 1 factor(s).',
+    factors: [],
+  };
+  const provider = {
+    getStatus: () => ({ configured: true, provider: 'gemini', model: 'gemini-1.5-flash' }),
+    generateStructured: async () => {
+      throw new AiError(AI_ERROR_CODES.INVALID_RESPONSE, 'AI response was not valid JSON.', {
+        statusCode: 502,
+      });
+    },
+  };
+  await assert.rejects(
+    generateRiskNarrative({ aiProvider: provider, assessment }),
+    (err) => err instanceof AiError && err.code === AI_ERROR_CODES.INVALID_RESPONSE
+  );
+});
+
+test('generateRiskNarrative still propagates provider outages as PROVIDER_ERROR', async () => {
+  const assessment = {
+    riskLevel: 'LOW',
+    score: 15,
+    summary: 'Deterministic risk score 15/100 (LOW) from 1 factor(s).',
+    factors: [],
+  };
+  const provider = {
+    getStatus: () => ({ configured: true, provider: 'gemini', model: 'gemini-1.5-flash' }),
+    generateStructured: async () => {
+      throw new AiError(AI_ERROR_CODES.PROVIDER_ERROR, 'AI provider request failed.', {
+        statusCode: 502,
+      });
+    },
+    generateText: async () => {
+      throw new Error('also down');
+    },
+  };
+  await assert.rejects(
+    generateRiskNarrative({ aiProvider: provider, assessment }),
+    (err) => err instanceof AiError && err.code === AI_ERROR_CODES.PROVIDER_ERROR
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Phase 5: Project Assistant — schema, snapshot privacy, service, HTTP validation
 // ---------------------------------------------------------------------------
@@ -2895,8 +2972,10 @@ test('normalizeAssistantResponse accepts already-parsed objects', async () => {
 
 test('normalizeAssistantResponse rejects empty strings and null', async () => {
   const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
+  // normalizeAssistantResponse is synchronous and throws synchronously, so use
+  // assert.throws (not assert.rejects) for these cases.
   for (const raw of ['', '   ', null, undefined]) {
-    await assert.rejects(
+    assert.throws(
       () => normalizeAssistantResponse(raw),
       (err) => err instanceof AiError && err.code === AI_ERROR_CODES.INVALID_RESPONSE
     );
@@ -2906,7 +2985,8 @@ test('normalizeAssistantResponse rejects empty strings and null', async () => {
 test('normalizeAssistantResponse rejects plain text that exceeds the answer length limit', async () => {
   const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
   const longText = 'x'.repeat(AI_LIMITS.assistantAnswerMaxChars + 1);
-  await assert.rejects(
+  // normalizeAssistantResponse is synchronous and throws synchronously.
+  assert.throws(
     () => normalizeAssistantResponse(longText),
     (err) => {
       assert.ok(err instanceof AiError);
@@ -2920,7 +3000,8 @@ test('normalizeAssistantResponse rejects plain text that exceeds the answer leng
 
 test('normalizeAssistantResponse rejects JSON missing the answer field', async () => {
   const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
-  await assert.rejects(
+  // normalizeAssistantResponse is synchronous and throws synchronously.
+  assert.throws(
     () => normalizeAssistantResponse(JSON.stringify({ suggestedNextSteps: [], needsClarification: false })),
     (err) => {
       assert.ok(err instanceof AiError);
@@ -2933,7 +3014,7 @@ test('normalizeAssistantResponse rejects JSON missing the answer field', async (
 
 test('normalizeAssistantResponse rejects JSON with answer that is not a string', async () => {
   const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
-  await assert.rejects(
+  assert.throws(
     () => normalizeAssistantResponse(JSON.stringify({ answer: 123, suggestedNextSteps: [], needsClarification: false })),
     (err) => {
       assert.ok(err instanceof AiError);
@@ -2947,7 +3028,7 @@ test('normalizeAssistantResponse rejects JSON with answer that is not a string',
 test('normalizeAssistantResponse does not silently convert malformed responses into empty success', async () => {
   const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
   // A response that looks like JSON but fails validation must still throw.
-  await assert.rejects(
+  assert.throws(
     () => normalizeAssistantResponse(JSON.stringify({ answer: '', suggestedNextSteps: [], needsClarification: false })),
     (err) => err instanceof AiError && err.code === AI_ERROR_CODES.INVALID_RESPONSE
   );

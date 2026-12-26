@@ -207,10 +207,13 @@ export function normalizeAssistantResponse(raw, maxChars = AI_LIMITS.assistantAn
       );
     }
 
-    // Try to use the response as JSON first.
+    // Try to use the response as JSON first. Providers such as Gemini may wrap
+    // JSON in markdown fences (```json ... ```); strip them before parsing so
+    // the wrapper is never treated as conversational text or leaked to the user.
+    const unfenced = text.replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i, '$1');
     let parsed;
     try {
-      parsed = JSON.parse(text);
+      parsed = JSON.parse(unfenced);
     } catch {
       parsed = null;
     }
@@ -220,6 +223,23 @@ export function normalizeAssistantResponse(raw, maxChars = AI_LIMITS.assistantAn
       if (validated.success) {
         return validated.data;
       }
+      // The response parsed as JSON but did not match the assistant schema (for
+      // example a missing or invalid "answer" field). Do not silently fall
+      // through to treating the raw JSON text as conversational text, because
+      // that would leak the JSON wrapper to the user.
+      throw new AiError(
+        AI_ERROR_CODES.INVALID_RESPONSE,
+        'AI assistant response did not match the expected structure.',
+        {
+          statusCode: 502,
+          details: {
+            issues: validated.error.errors.map((issue) => ({
+              path: issue.path.join('.'),
+              code: issue.code,
+            })),
+          },
+        }
+      );
     }
 
     // Treat the raw text as a conversational answer.
@@ -299,7 +319,11 @@ export async function answerProjectQuestion({
   messages,
   projectId,
 } = {}) {
-  if (!aiProvider || typeof aiProvider.generateStructured !== 'function') {
+  if (
+    !aiProvider ||
+    (typeof aiProvider.generateStructured !== 'function' &&
+      typeof aiProvider.generateText !== 'function')
+  ) {
     throw new TypeError('answerProjectQuestion requires an AI provider');
   }
   if (!snapshot) throw new TypeError('answerProjectQuestion requires a project snapshot');
