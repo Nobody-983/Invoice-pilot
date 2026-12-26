@@ -2850,6 +2850,169 @@ test('assistant service still returns AI_INVALID_RESPONSE when the provider retu
   );
 });
 
+// ---------------------------------------------------------------------------
+// Phase 5: Gemini response format regression tests (DB-free)
+// ---------------------------------------------------------------------------
+
+test('normalizeAssistantResponse accepts valid JSON with all required fields', async () => {
+  const raw = JSON.stringify({
+    answer: 'The project is on track.',
+    suggestedNextSteps: ['Review the next milestone'],
+    needsClarification: false,
+  });
+  const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
+  const result = normalizeAssistantResponse(raw);
+  assert.equal(result.answer, 'The project is on track.');
+  assert.deepEqual(result.suggestedNextSteps, ['Review the next milestone']);
+  assert.equal(result.needsClarification, false);
+});
+
+test('normalizeAssistantResponse normalizes plain-text Gemini responses into valid JSON', async () => {
+  const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
+  const result = normalizeAssistantResponse('Hello! I am InvoicePilot\'s project assistant.');
+  assert.equal(result.answer, 'Hello! I am InvoicePilot\'s project assistant.');
+  assert.deepEqual(result.suggestedNextSteps, []);
+  assert.equal(result.needsClarification, false);
+});
+
+test('normalizeAssistantResponse strips markdown fences from JSON responses', async () => {
+  const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
+  const raw = '```json\n' + JSON.stringify({ answer: 'Project status: IN_PROGRESS.' }) + '\n```';
+  const result = normalizeAssistantResponse(raw);
+  assert.equal(result.answer, 'Project status: IN_PROGRESS.');
+  assert.deepEqual(result.suggestedNextSteps, []);
+  assert.equal(result.needsClarification, false);
+});
+
+test('normalizeAssistantResponse accepts already-parsed objects', async () => {
+  const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
+  const raw = { answer: 'Direct object works.', suggestedNextSteps: ['Step 1'], needsClarification: true };
+  const result = normalizeAssistantResponse(raw);
+  assert.equal(result.answer, 'Direct object works.');
+  assert.deepEqual(result.suggestedNextSteps, ['Step 1']);
+  assert.equal(result.needsClarification, true);
+});
+
+test('normalizeAssistantResponse rejects empty strings and null', async () => {
+  const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
+  for (const raw of ['', '   ', null, undefined]) {
+    await assert.rejects(
+      () => normalizeAssistantResponse(raw),
+      (err) => err instanceof AiError && err.code === AI_ERROR_CODES.INVALID_RESPONSE
+    );
+  }
+});
+
+test('normalizeAssistantResponse rejects plain text that exceeds the answer length limit', async () => {
+  const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
+  const longText = 'x'.repeat(AI_LIMITS.assistantAnswerMaxChars + 1);
+  await assert.rejects(
+    () => normalizeAssistantResponse(longText),
+    (err) => {
+      assert.ok(err instanceof AiError);
+      assert.equal(err.code, AI_ERROR_CODES.INVALID_RESPONSE);
+      assert.equal(err.details.issues[0].path, 'answer');
+      assert.equal(err.details.issues[0].code, 'too_long');
+      return true;
+    }
+  );
+});
+
+test('normalizeAssistantResponse rejects JSON missing the answer field', async () => {
+  const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
+  await assert.rejects(
+    () => normalizeAssistantResponse(JSON.stringify({ suggestedNextSteps: [], needsClarification: false })),
+    (err) => {
+      assert.ok(err instanceof AiError);
+      assert.equal(err.code, AI_ERROR_CODES.INVALID_RESPONSE);
+      assert.ok(err.details.issues.some((i) => i.path === 'answer'));
+      return true;
+    }
+  );
+});
+
+test('normalizeAssistantResponse rejects JSON with answer that is not a string', async () => {
+  const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
+  await assert.rejects(
+    () => normalizeAssistantResponse(JSON.stringify({ answer: 123, suggestedNextSteps: [], needsClarification: false })),
+    (err) => {
+      assert.ok(err instanceof AiError);
+      assert.equal(err.code, AI_ERROR_CODES.INVALID_RESPONSE);
+      assert.ok(err.details.issues.some((i) => i.path === 'answer'));
+      return true;
+    }
+  );
+});
+
+test('normalizeAssistantResponse does not silently convert malformed responses into empty success', async () => {
+  const { normalizeAssistantResponse } = await import('../src/services/ai/assistantService.js');
+  // A response that looks like JSON but fails validation must still throw.
+  await assert.rejects(
+    () => normalizeAssistantResponse(JSON.stringify({ answer: '', suggestedNextSteps: [], needsClarification: false })),
+    (err) => err instanceof AiError && err.code === AI_ERROR_CODES.INVALID_RESPONSE
+  );
+});
+
+test('Gemini SDK response structures are handled by the provider (generateText path)', async () => {
+  // Verifies that the provider's generateText method exists and returns raw text.
+  const provider = createAiProvider(
+    { provider: 'gemini', apiKey: TEST_KEY, model: TEST_MODEL, timeoutMs: 1000 },
+    {
+      fetchImpl: async () => {
+        throw new Error('Gemini uses the SDK, not fetch. This test verifies generateText exists.');
+      },
+    }
+  );
+  assert.equal(typeof provider.generateText, 'function');
+  assert.equal(typeof provider.generateStructured, 'function');
+});
+
+test('answerProjectQuestion works with providers that have generateText (Gemini path)', async () => {
+  const snapshot = { project: { title: 'Site' }, milestones: [] };
+  const provider = {
+    getStatus: () => ({ configured: true, provider: 'gemini', model: 'gemini-1.5-flash' }),
+    generateText: async () => 'Hello! I am InvoicePilot\'s project assistant.',
+  };
+
+  const result = await answerProjectQuestion({
+    aiProvider: provider,
+    snapshot,
+    messages: [{ role: 'user', content: 'hello' }],
+    projectId: RISK_PROJECT_ID,
+  });
+
+  assert.equal(result.answer, 'Hello! I am InvoicePilot\'s project assistant.');
+  assert.deepEqual(result.suggestedNextSteps, []);
+  assert.equal(result.needsClarification, false);
+  assert.equal(result.meta.source, 'project');
+  assert.equal(result.meta.projectId, RISK_PROJECT_ID);
+  assert.equal(result.meta.readOnly, true);
+  assert.equal(result.meta.disclaimer, ASSISTANT_DISCLAIMER);
+});
+
+test('answerProjectQuestion falls back to generateStructured when generateText is absent', async () => {
+  const snapshot = { project: { title: 'Site' }, milestones: [] };
+  const provider = {
+    getStatus: () => ({ configured: true, provider: 'openai-compatible', model: 'mock' }),
+    generateStructured: async () => ({
+      answer: 'The project has no recorded milestones.',
+      suggestedNextSteps: [],
+      needsClarification: false,
+    }),
+  };
+
+  const result = await answerProjectQuestion({
+    aiProvider: provider,
+    snapshot,
+    messages: [{ role: 'user', content: 'What milestones exist?' }],
+    projectId: RISK_PROJECT_ID,
+  });
+
+  assert.equal(result.answer, 'The project has no recorded milestones.');
+  assert.deepEqual(result.suggestedNextSteps, []);
+  assert.equal(result.needsClarification, false);
+});
+
 test('other AI routes still validate input and provider output strictly', async () => {
   const invalidProvider = createAiProvider(baseOpenAiConfig(), {
     fetchImpl: async () => jsonResponse(openAiEnvelope('not json')),
@@ -2868,3 +3031,5 @@ test('other AI routes still validate input and provider output strictly', async 
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+

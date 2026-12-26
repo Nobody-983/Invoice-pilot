@@ -54,6 +54,22 @@ export function errorHandler(err, _req, res, _next) {
     });
   }
 
-  console.error('[API Error]', err);
+  if (err?.name === 'AiError') {
+    const diag = {
+      event: 'ai_error',
+      code: err.code,
+      statusCode: err.statusCode,
+      message: err.message,
+    };
+    if (err.details && Array.isArray(err.details.issues)) {
+      diag.details = {
+        issueCount: err.details.issues.length,
+        samplePaths: err.details.issues.slice(0, 3).map((i) => i.path),
+      };
+    }
+    console.error(JSON.stringify(diag));
+  } else {
+    console.error('[API Error]', err);
+  }
   res.status(500).json({ error: 'Internal server error' });
 }

@@ -308,11 +308,19 @@ export async function answerProjectQuestion({
   }
 
   const userPrompt = buildProjectAssistantPrompt({ snapshot, messages });
-  const raw = await runProviderStructured(aiProvider, {
-    system: PROJECT_ASSISTANT_SYSTEM_PROMPT,
-    user: userPrompt,
-    schema: assistantResponseSchema,
-  });
+  let raw;
+  if (typeof aiProvider.generateText === 'function') {
+    raw = await aiProvider.generateText({
+      system: PROJECT_ASSISTANT_SYSTEM_PROMPT,
+      user: userPrompt,
+    });
+  } else {
+    raw = await runProviderStructured(aiProvider, {
+      system: PROJECT_ASSISTANT_SYSTEM_PROMPT,
+      user: userPrompt,
+      schema: assistantResponseSchema,
+    });
+  }
 
   const validated = normalizeAssistantResponse(raw);
 

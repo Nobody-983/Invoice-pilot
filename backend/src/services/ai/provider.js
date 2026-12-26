@@ -435,6 +435,19 @@ export function createAiProvider(
     const parsed = extractJson(content);
     const result = schema.safeParse(parsed);
     if (!result.success) {
+      console.error(
+        JSON.stringify({
+          provider,
+          model: effectiveModel,
+          event: 'ai_structured_validation_failed',
+          responseType: typeof parsed,
+          issueCount: result.error.errors.length,
+          issues: result.error.errors.slice(0, 5).map((issue) => ({
+            path: issue.path.join('.'),
+            code: issue.code,
+          })),
+        })
+      );
       throw new AiError(
         AI_ERROR_CODES.INVALID_RESPONSE,
         'AI response did not match the expected structure.',
@@ -452,9 +465,24 @@ export function createAiProvider(
     return result.data;
   }
 
+  async function generateText({ system, user, maxTokens } = {}) {
+    if (!configured) {
+      throw new AiError(
+        AI_ERROR_CODES.NOT_CONFIGURED,
+        'AI features are not configured on this server.',
+        { statusCode: 503 }
+      );
+    }
+    if (typeof system !== 'string' || !system.trim() || typeof user !== 'string' || !user.trim()) {
+      throw new TypeError('generateText requires non-empty system and user prompts');
+    }
+    return await invoke({ system, user, maxTokens });
+  }
+
   return {
     getStatus,
     generateStructured,
+    generateText,
   };
 }
 
