@@ -3,10 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "InvoicePilot API — financial intelligence + Stellar Soroban escrow coordination",
+  "description": "InvoicePilot API \u2014 financial intelligence + Stellar Soroban escrow coordination",
   "scripts": {
-    "start": "node src/server.js",
-    "dev": "node --watch src/server.js",
+    "start": "node init && node src/server.js",
+    "dev": "node init && node --watch src/server.js",
     "migrate": "node scripts/migrate.js",
     "seed": "node scripts/seed.js",
     "test": "node --test test/*.test.js",

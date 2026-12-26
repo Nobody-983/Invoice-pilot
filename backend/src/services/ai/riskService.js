@@ -694,16 +694,46 @@ export function buildRiskNarrativePrompt(assessment) {
 /**
  * Optional supplement-only narrative. Output schema cannot carry a score or
  * risk level, so the deterministic assessment remains authoritative.
+ *
+ * Some providers (for example Gemini via generateContent) return plain
+ * conversational text instead of JSON. When the structured path rejects the
+ * response because it was not JSON at all, fall back to generateText() and
+ * normalize the returned text into a supplement-only narrative. Genuine
+ * provider outages and schema violations still propagate so the caller can
+ * report the optional explanation as unavailable. The deterministic
+ * assessment is never changed by narrative generation.
  */
 export async function generateRiskNarrative({ aiProvider, assessment } = {}) {
   if (!aiProvider || typeof aiProvider.generateStructured !== 'function') {
     throw new TypeError('generateRiskNarrative requires an AI provider');
   }
-  const raw = await runProviderStructured(aiProvider, {
-    system: RISK_NARRATIVE_SYSTEM_PROMPT,
-    user: buildRiskNarrativePrompt(assessment),
-    schema: riskNarrativeSchema,
-  });
+
+  let raw;
+  try {
+    raw = await runProviderStructured(aiProvider, {
+      system: RISK_NARRATIVE_SYSTEM_PROMPT,
+      user: buildRiskNarrativePrompt(assessment),
+      schema: riskNarrativeSchema,
+    });
+  } catch (err) {
+    // Gemini (the configured provider) returns conversational text, not JSON,
+    // so generateStructured() rejects it as INVALID_RESPONSE. Retry through
+    // generateText() and normalize the actual returned text. Anything that is
+    // not an INVALID_RESPONSE (outages, auth errors, etc.) still propagates.
+    if (
+      !(err instanceof AiError) ||
+      err.code !== AI_ERROR_CODES.INVALID_RESPONSE ||
+      typeof aiProvider.generateText !== 'function'
+    ) {
+      throw err;
+    }
+    const text = await aiProvider.generateText({
+      system: RISK_NARRATIVE_SYSTEM_PROMPT,
+      user: buildRiskNarrativePrompt(assessment),
+    });
+    raw = normalizeNarrativeText(text);
+  }
+
   const validated = riskNarrativeSchema.safeParse(raw);
   if (!validated.success) {
     throw new AiError(
@@ -721,4 +751,24 @@ export async function generateRiskNarrative({ aiProvider, assessment } = {}) {
     );
   }
   return validated.data;
+}
+
+/**
+ * Normalizes plain conversational text returned by a provider into a
+ * supplement-only narrative shape. It never fabricates structured fields: the
+ * text becomes the summary and prioritizedActions stays empty.
+ *
+ * @param {string} text
+ * @returns {{ summary: string, prioritizedActions: string[] }}
+ */
+function normalizeNarrativeText(text) {
+  const summary = typeof text === 'string' ? text.trim() : '';
+  if (summary.length === 0) {
+    throw new AiError(
+      AI_ERROR_CODES.INVALID_RESPONSE,
+      'AI narrative response is empty.',
+      { statusCode: 502 }
+    );
+  }
+  return { summary, prioritizedActions: [] };
 }

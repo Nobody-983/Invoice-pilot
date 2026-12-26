@@ -16,6 +16,7 @@ import {
   getAiRequestError,
   useAiStatus,
 } from './AiShared';
+import { extractAssistantAnswer, renderAssistantMarkdown } from '../../ai/assistantResponse';
 
 const MAX_QUESTION = 4000;
 const MAX_HISTORY_MESSAGES = 10;
@@ -63,14 +64,16 @@ export default function ProjectAssistantPanel({ project }) {
     setError(null);
     try {
       const data = await api.askProjectAssistant(project.id, { messages: history });
+      const plainAnswer = extractAssistantAnswer(data);
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: data.answer,
+          content: plainAnswer,
           suggestedNextSteps: data.suggestedNextSteps || [],
           needsClarification: Boolean(data.needsClarification),
           meta: data.meta,
+          _html: renderAssistantMarkdown(plainAnswer),
         },
       ]);
       setRetryHistory(null);
@@ -203,9 +206,13 @@ export default function ProjectAssistantPanel({ project }) {
                         </span>
                       )}
                     </div>
-                    <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-200">
-                      {message.content}
-                    </p>
+                    {message._html ? (
+                      <div className="ai-message-body text-xs leading-relaxed text-slate-200" dangerouslySetInnerHTML={{ __html: message._html }} />
+                    ) : (
+                      <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-200">
+                        {message.content}
+                      </p>
+                    )}
                     {message.suggestedNextSteps?.length > 0 && (
                       <div className="rounded-xl border border-slate-800/80 bg-obsidian-950/50 p-1.5 px-2.5 py-2">
                         <p className="flex items-center gap-1.5 text-[9.5px] font-semibold uppercase tracking-wider text-slate-500">
