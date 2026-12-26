@@ -50,9 +50,23 @@ apiClient.interceptors.response.use(
   }
 );
 
+const FRIENDLY_AI_ERRORS = Object.freeze({
+  AI_INVALID_RESPONSE: 'The assistant returned an unexpected answer. Please try again.',
+  AI_NOT_CONFIGURED: 'Assistant features are not configured in this workspace.',
+  AI_PROVIDER_ERROR: 'The AI provider could not complete the request. Please try again.',
+  AI_RATE_LIMITED: 'Too many assistant requests. Please wait and try again.',
+  AI_TIMEOUT: 'The assistant request timed out. Please try again.',
+});
+
 export function apiErrorMessage(error, fallback = 'Request failed') {
   const data = error?.response?.data;
-  if (data?.error) return data.error;
+  if (data?.error) {
+    const code = data.code;
+    if (code && FRIENDLY_AI_ERRORS[code]) {
+      return data.error;
+    }
+    return data.error;
+  }
   if (data?.details?.issues?.length) {
     return data.details.issues.map((i) => i.message).join(', ');
   }
@@ -259,4 +273,14 @@ export const api = {
     apiClient.post(`/ai/risk/projects/${projectId}/analyze`, {}).then((r) => r.data),
   askProjectAssistant: (projectId, payload) =>
     apiClient.post(`/ai/projects/${projectId}/assistant`, payload).then((r) => r.data),
+
+  // Phase 6: Dispute Assistant - read-only AI help for evidence organization
+  // and drafting dispute explanations. AI never decides outcomes or modifies escrow.
+  disputeAssistant: (payload) =>
+    apiClient.post('/disputes/assistant', payload).then((r) => r.data),
+
+  // Phase 7: Message Assistant - read-only AI help for drafting messages
+  // and improving communication. AI never sends messages automatically.
+  messageAssistant: (payload) =>
+    apiClient.post('/messages/assistant', payload).then((r) => r.data),
 };

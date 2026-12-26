@@ -245,11 +245,6 @@ export default function ProjectAssistantPanel({ project }) {
                 }
               >
                 <span className="font-semibold">Assistant unavailable.</span> {error.message}
-                {error.code && (
-                  <span className="ml-1 font-mono text-[10px] text-rose-300">
-                    ({error.code})
-                  </span>
-                )}
               </AiNotice>
             )}
 

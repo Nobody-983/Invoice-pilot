@@ -39,7 +39,7 @@ export function useAiStatus() {
 export function getAiRequestError(error, fallback = 'AI request failed') {
   return {
     message: apiErrorMessage(error, fallback),
-    code: error?.response?.data?.code || null,
+    code: null,
   };
 }
 

@@ -1,11 +1,15 @@
 import { AI_LIMITS } from './schemas.js';
+import { GoogleGenAI } from '@google/genai';
+
+const GEMINI_DIAGNOSTIC_MAX_MESSAGE_CHARS = 1000;
+
 
 /**
  * Reusable AI provider service.
  *
  * - Uses native fetch (no SDK dependency).
  * - Server-side configuration only; apiKey is never returned by getStatus().
- * - Supports `none` (default), `openai-compatible`, and `anthropic`.
+ * - Supports `none` (default), `openai-compatible`, `anthropic`, and `gemini`.
  * - All model output is validated with a caller-supplied Zod schema.
  * - Errors are sanitized: provider response bodies, prompts and keys are never
  *   included in thrown errors or logs.
@@ -30,7 +34,7 @@ export class AiError extends Error {
   }
 }
 
-const SUPPORTED_PROVIDERS = new Set(['none', 'openai-compatible', 'anthropic']);
+const SUPPORTED_PROVIDERS = new Set(['none', 'openai-compatible', 'anthropic', 'gemini']);
 const DEFAULT_BASE_URLS = {
   'openai-compatible': 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com',
@@ -156,6 +160,9 @@ export function createAiProvider(
   const provider = SUPPORTED_PROVIDERS.has(aiConfig.provider) ? aiConfig.provider : 'none';
   const apiKey = typeof aiConfig.apiKey === 'string' ? aiConfig.apiKey.trim() : '';
   const model = typeof aiConfig.model === 'string' ? aiConfig.model.trim() : '';
+
+  const geminiApiKey = apiKey;
+  const geminiModel = model || 'gemini-1.5-flash';
   const timeoutMs =
     Number.isInteger(aiConfig.timeoutMs) && aiConfig.timeoutMs >= 100 && aiConfig.timeoutMs <= 120000
       ? aiConfig.timeoutMs
@@ -167,10 +174,18 @@ export function createAiProvider(
       ? aiConfig.maxOutputTokens
       : 2000;
 
-  const baseUrl =
-    provider === 'none' ? null : normalizeBaseUrl(provider, aiConfig.baseUrl, isProduction);
+  let baseUrl;
+  if (provider === 'none') {
+    baseUrl = null;
+  } else if (provider === 'gemini') {
+    baseUrl = null; // Gemini SDK handles the endpoint internally
+  } else {
+    baseUrl = normalizeBaseUrl(provider, aiConfig.baseUrl, isProduction);
+  }
+  const effectiveModel = provider === 'gemini' ? (model || geminiModel || '') : model || '';
+  const baseUrlRequired = provider !== 'gemini';
   const configured = Boolean(
-    provider !== 'none' && apiKey && model && baseUrl && typeof fetchImpl === 'function'
+    provider !== 'none' && apiKey && effectiveModel && (baseUrlRequired ? baseUrl : true) && typeof fetchImpl === 'function'
   );
 
   function getStatus() {
@@ -178,6 +193,16 @@ export function createAiProvider(
       return { configured: false, provider: 'none', model: null };
     }
     return { configured: true, provider, model };
+  }
+
+  // Gemini-specific: create the SDK client (validation happens on first request)
+  let geminiClient = null;
+  if (provider === 'gemini') {
+    try {
+      geminiClient = new GoogleGenAI({ apiKey: geminiApiKey });
+    } catch (err) {
+      geminiClient = null;
+    }
   }
 
   async function request(url, { headers, body }) {
@@ -313,6 +338,79 @@ export function createAiProvider(
       return content;
     }
 
+    if (provider === 'gemini') {
+      if (!geminiClient) {
+        throw new AiError(
+          AI_ERROR_CODES.NOT_CONFIGURED,
+          'Gemini AI is not configured. Set a valid GEMINI_API_KEY.',
+          { statusCode: 503 }
+        );
+      }
+
+      const tokenBudget =
+        Number.isInteger(maxTokens) && maxTokens > 0
+          ? Math.min(maxTokens, maxOutputTokens)
+          : maxOutputTokens;
+      try {
+        const result = await geminiClient.models.generateContent({
+          model: geminiModel,
+          contents: user,
+          systemInstruction: system,
+        });
+        let content;
+        if (result?.text !== undefined) {
+          content = result.text;
+        } else if (result?.response?.text !== undefined) {
+          content = result.response.text();
+        } else if (result?.candidates?.[0]?.content?.parts?.[0]?.text !== undefined) {
+          content = result.candidates[0].content.parts[0].text;
+        } else {
+          content = String(result?.text || '');
+        }
+        if (!content || !content.trim()) {
+          throw new AiError(
+            AI_ERROR_CODES.INVALID_RESPONSE,
+            'Gemini AI returned an empty response.',
+            { statusCode: 502 },
+          );
+        }
+        return content;
+      } catch (err) {
+        if (err instanceof AiError) throw err;
+        if (provider.handleErrorMessage) {
+          const mapped = provider.handleErrorMessage(err);
+          if (mapped) throw mapped;
+        }
+
+        // Server-side diagnostics only. No request payload, headers, or key
+        // values are included. The frontend still sees the same sanitized error.
+        let googleCode = undefined;
+        try {
+          if (typeof err === 'object' && err && typeof err.message === 'string') {
+            const parsed = JSON.parse(err.message);
+            googleCode = parsed?.error?.code ?? parsed?.code;
+          }
+        } catch {
+          // err.message is not JSON or not parseable; ignore.
+        }
+        console.error(
+          JSON.stringify({
+            provider: 'gemini',
+            event: 'gemini_generateContent_error',
+            errorClass: err?.name ?? (typeof err === 'object' && err?.constructor?.name ? err.constructor.name : String(err)),
+            httpStatus: err?.status ?? err?.statusCode ?? null,
+            googleErrorCode: googleCode,
+            sanitizedMessage: String(err?.message ?? err).slice(0, GEMINI_DIAGNOSTIC_MAX_MESSAGE_CHARS),
+          })
+        );
+
+        throw new AiError(
+          AI_ERROR_CODES.PROVIDER_ERROR,
+          'Gemini AI provider request failed.',
+          { statusCode: 502 },
+        );
+      }
+    }
     throw new AiError(AI_ERROR_CODES.NOT_CONFIGURED, 'AI features are not configured on this server.', {
       statusCode: 503,
     });

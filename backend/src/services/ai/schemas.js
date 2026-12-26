@@ -76,8 +76,8 @@ export const agreementAnalyzeRequestSchema = z
 export const aiStatusSchema = z
   .object({
     configured: z.boolean(),
-    provider: z.enum(['none', 'openai-compatible', 'anthropic']),
-    model: trimmedString(1, 200).nullable(),
+    provider: z.enum(['none', 'openai-compatible', 'anthropic', 'gemini']),
+    model: z.string().nullable(),
   })
   .strict()
   .refine(
@@ -324,3 +324,137 @@ export const assistantRequestSchema = z
       });
     }
   });
+
+// Phase 6: Dispute Assistant schemas.
+export const disputeSuggestionSchema = z.object({
+  projectId: z.string().uuid('projectId must be a valid UUID'),
+  milestoneId: z.string().uuid('milestoneId must be a valid UUID').optional(),
+  disputeId: z.string().uuid('disputeId must be a valid UUID').optional(),
+  context: z.string().trim().max(2000).default(''),
+});
+
+export const disputeResponseSchema = z.object({
+  summary: trimmedString(1, 2000),
+  ambiguities: z
+    .array(z.object({ clause: trimmedString(1, 500), explanation: trimmedString(1, 1000) }))
+    .max(10)
+    .default([]),
+  missingEvidence: z
+    .array(z.object({ item: trimmedString(1, 300), evidence: requiredEvidence }))
+    .max(10)
+    .default([]),
+  draftExplanation: trimmedString(1, 2000).optional(),
+  suggestedNextSteps: z
+    .array(trimmedString(1, 300)).max(6).default([]),
+  needsClarification: z.boolean().default(false),
+});
+
+// Phase 7: Message Assistant schemas.
+export const messageAssistantSchema = z.object({
+  conversationId: z.string().uuid('conversationId must be a valid UUID').optional(),
+  projectId: z.string().uuid('projectId must be a valid UUID').optional(),
+  messageBody: z.string().trim().min(1).max(3000),
+  action: z.enum(['draft', 'rewrite', 'summarize', 'improve']).default('draft'),
+});
+
+export const messageResponseSchema = z.object({
+  draft: trimmedString(1, 2000),
+  rewrite: trimmedString(1, 2000).optional(),
+  summary: trimmedString(1, 1000).optional(),
+  keyPoints: z.array(trimmedString(1, 200)).max(10).default([]),
+  needsClarification: z.boolean().default(false),
+});
+
+export function buildDisputeAssistantPrompt({
+  project,
+  disputeData,
+  context = '',
+  milestoneId,
+}) {
+  const lines = [];
+
+  lines.push("You are InvoicePilot's Dispute Assistant.");
+  lines.push(
+    'Help the user organize evidence, summarize disagreements, and draft',
+    'professional dispute explanations. Never decide who wins a dispute -',
+    'all suggestions require explicit user authorization and the existing',
+    'Soroban dispute resolution flow remains authoritative.'
+  );
+  lines.push('');
+  lines.push('PROJECT CONTEXT:');
+  lines.push('- Project: ' + (project.title ?? 'Untitled'));
+  lines.push('- Status: ' + (project.status ?? 'Unknown'));
+  lines.push('- Asset: ' + (project.asset_code ?? 'Unknown'));
+  lines.push('- Total Amount: ' + (project.total_amount_units ?? 'Unknown'));
+  lines.push('- Deadline: ' + (project.deadline_at ?? 'No deadline'));
+  lines.push('');
+  lines.push('MILSTONE CONTEXT:');
+  lines.push(
+    milestoneId !== undefined
+      ? '- Milestone Index: ' + milestoneId
+      : '- No specific milestone'
+  );
+  lines.push('');
+  lines.push('DISPUTE CONTEXT:');
+  if (disputeData) {
+    lines.push('- Dispute ID: ' + disputeData.id);
+    lines.push(
+      '- Milestone: ' +
+        (disputeData.milestone_title || 'Unknown') +
+        ' (index ' +
+        (disputeData.milestone_index || '?') + ')'
+    );
+    lines.push(
+      '- Disputed Amount: ' + disputeData.amount_units + ' base units'
+    );
+    lines.push('- Reason: ' + (disputeData.reason || 'Not specified'));
+    lines.push(
+      '- Current Milestone Status: ' + (disputeData.status || 'Unknown')
+    );
+  } else {
+    lines.push('- No specific dispute selected');
+  }
+  lines.push('');
+  lines.push('CONTEXT PROVIDED BY USER:');
+  lines.push(context || '(no additional context)');
+  lines.push('');
+  lines.push(
+    'TASK: Based on the above project and dispute context, provide:'
+  );
+  lines.push('1. A summary of the key points of disagreement');
+  lines.push('2. Identifying any missing evidence or information gaps');
+  lines.push(
+    '3. A draft professional explanation of the dispute (for user review/approval only)'
+  );
+  lines.push('4. Suggested next steps the user can take within the InvoicePilot platform');
+  lines.push('');
+  lines.push('IMPORTANT RULES:');
+  lines.push('- Never claim one party is right or wrong');
+  lines.push('- Never suggest automatically releasing or refunding escrow funds');
+  lines.push('- Never suggest bypassing the authorized dispute resolution flow');
+  lines.push('- Clearly distinguish stored project facts from AI suggestions');
+  lines.push('- If information is not in the project record, explicitly say it is unavailable');
+  lines.push('- Return ONLY valid JSON matching the dispute response schema.');
+  lines.push('');
+  lines.push('JSON RESPONSE SHAPE:');
+  lines.push('{');
+  lines.push('  "summary": "..."');
+  lines.push(
+    '  "ambiguities": [{ "clause": "...", "explanation": "..." }]'
+  );
+  lines.push('  "missingEvidence": [{ "item": "...", "evidence": "..." }]');
+  lines.push('  "draftExplanation": "..."');
+  lines.push('  "suggestedNextSteps": ["..."]');
+  lines.push('  "needsClarification": false');
+  lines.push('}');
+  lines.push('');
+  lines.push(
+    'Respond with valid JSON only. No markdown, no code fences, no prose outside the JSON.'
+  );
+  lines.push('');
+
+  return lines.join('\n');
+}
+
+// Phase 2: Agreement Intelligence. Facts (extracted from supplied text) and
+// recommendations (AI suggestions) are separate fields by design.

@@ -2678,3 +2678,193 @@ test('assistant endpoint rejects malformed bodies and ids before calling provide
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+// ---------------------------------------------------------------------------
+// Phase 5: Project Assistant conversational resilience (DB-free)
+// ---------------------------------------------------------------------------
+
+function geminiTextProvider(text) {
+  return createAiProvider(
+    {
+      provider: 'gemini',
+      apiKey: TEST_KEY,
+      model: TEST_MODEL,
+      timeoutMs: 1000,
+      maxOutputTokens: 512,
+    },
+    {
+      fetchImpl: async () => {
+        throw new Error('Gemini path in provider.js uses the SDK, not fetch. Use a provider that returns plain text via generateStructured for these tests.');
+      },
+    }
+  );
+}
+
+/**
+ * A minimal provider that returns the given plain text from generateStructured,
+ * simulating Gemini returning conversational text instead of JSON.
+ */
+function plainTextProvider(text) {
+  return {
+    getStatus: () => ({ configured: true, provider: 'openai-compatible', model: 'mock' }),
+    generateStructured: async () => text,
+  };
+}
+
+test('answerProjectQuestion accepts conversational Gemini-style text and normalizes it', async () => {
+  const snapshot = { project: { title: 'Site' }, milestones: [] };
+  const provider = plainTextProvider('Hello! I am InvoicePilot\'s project assistant.');
+
+  const result = await answerProjectQuestion({
+    aiProvider: provider,
+    snapshot,
+    messages: [{ role: 'user', content: 'hello your name' }],
+    projectId: RISK_PROJECT_ID,
+  });
+
+  assert.equal(result.answer, 'Hello! I am InvoicePilot\'s project assistant.');
+  assert.deepEqual(result.suggestedNextSteps, []);
+  assert.equal(result.needsClarification, false);
+  assert.equal(result.meta.source, 'project');
+  assert.equal(result.meta.projectId, RISK_PROJECT_ID);
+  assert.equal(result.meta.readOnly, true);
+  assert.equal(result.meta.disclaimer, ASSISTANT_DISCLAIMER);
+});
+
+test('answerProjectQuestion still answers project-specific questions from the snapshot', async () => {
+  const snapshot = {
+    project: { title: 'Website Build', status: 'IN_PROGRESS' },
+    milestones: [{ index: 1, title: 'Design', status: 'IN_PROGRESS' }],
+  };
+  const provider = {
+    getStatus: () => ({ configured: true, provider: 'openai-compatible', model: 'mock' }),
+    generateStructured: async () => ({
+      answer: 'The project is IN_PROGRESS and the Design milestone is still outstanding.',
+      suggestedNextSteps: ['Check the Design milestone status in the project view.'],
+      needsClarification: false,
+    }),
+  };
+
+  const result = await answerProjectQuestion({
+    aiProvider: provider,
+    snapshot,
+    messages: [{ role: 'user', content: 'Which milestones are outstanding?' }],
+    projectId: RISK_PROJECT_ID,
+  });
+
+  assert.equal(result.answer, 'The project is IN_PROGRESS and the Design milestone is still outstanding.');
+  assert.deepEqual(result.suggestedNextSteps, ['Check the Design milestone status in the project view.']);
+  assert.equal(result.needsClarification, false);
+});
+
+test('answerProjectQuestion handles unrelated questions politely while keeping JSON output', async () => {
+  const snapshot = { project: { title: 'Website Build' }, milestones: [] };
+  const provider = {
+    getStatus: () => ({ configured: true, provider: 'openai-compatible', model: 'mock' }),
+    generateStructured: async () => ({
+      answer: 'I can help with questions about this InvoicePilot project, such as status, milestones, payments and agreement terms. I cannot help with general topics outside this project.',
+      suggestedNextSteps: [],
+      needsClarification: false,
+    }),
+  };
+
+  const result = await answerProjectQuestion({
+    aiProvider: provider,
+    snapshot,
+    messages: [{ role: 'user', content: 'What is the meaning of life?' }],
+    projectId: RISK_PROJECT_ID,
+  });
+
+  assert.equal(
+    result.answer,
+    'I can help with questions about this InvoicePilot project, such as status, milestones, payments and agreement terms. I cannot help with general topics outside this project.'
+  );
+  assert.deepEqual(result.suggestedNextSteps, []);
+  assert.equal(result.needsClarification, false);
+});
+
+test('answerProjectQuestion rejects malformed assistant output with AI_INVALID_RESPONSE', async () => {
+  const snapshot = { project: { title: 'Site' }, milestones: [] };
+  const provider = {
+    getStatus: () => ({ configured: true, provider: 'openai-compatible', model: 'mock' }),
+    generateStructured: async () => ({ answer: '', suggestedNextSteps: [] }),
+  };
+
+  await assert.rejects(
+    answerProjectQuestion({
+      aiProvider: provider,
+      snapshot,
+      messages: [{ role: 'user', content: 'Status?' }],
+      projectId: RISK_PROJECT_ID,
+    }),
+    (err) => {
+      assert.ok(err instanceof AiError);
+      assert.equal(err.code, AI_ERROR_CODES.INVALID_RESPONSE);
+      assert.equal(err.details.issues[0].path, 'answer');
+      return true;
+    }
+  );
+});
+
+test('assistant endpoint returns project-not-found before calling the provider when the project does not exist', async () => {
+  const provider = createAiProvider(baseOpenAiConfig(), {
+    fetchImpl: async () => jsonResponse(openAiEnvelope('not json')),
+  });
+  const app = agreementRouterApp(provider);
+  const { server, baseUrl } = await startServer(app);
+  try {
+    const url = `${baseUrl}/api/ai/projects/${RISK_PROJECT_ID}/assistant`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'Status?' }] }),
+    });
+    assert.equal(res.status, 404);
+    const body = await res.json();
+    assert.equal(body.error, 'Project not found');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('assistant service still returns AI_INVALID_RESPONSE when the provider returns invalid output', async () => {
+  const snapshot = { project: { title: 'Site' }, milestones: [] };
+  const provider = {
+    getStatus: () => ({ configured: true, provider: 'openai-compatible', model: 'mock' }),
+    generateStructured: async () => ({ answer: '', suggestedNextSteps: [] }),
+  };
+
+  await assert.rejects(
+    answerProjectQuestion({
+      aiProvider: provider,
+      snapshot,
+      messages: [{ role: 'user', content: 'Status?' }],
+      projectId: RISK_PROJECT_ID,
+    }),
+    (err) => {
+      assert.ok(err instanceof AiError);
+      assert.equal(err.code, AI_ERROR_CODES.INVALID_RESPONSE);
+      assert.equal(err.details.issues[0].path, 'answer');
+      return true;
+    }
+  );
+});
+
+test('other AI routes still validate input and provider output strictly', async () => {
+  const invalidProvider = createAiProvider(baseOpenAiConfig(), {
+    fetchImpl: async () => jsonResponse(openAiEnvelope('not json')),
+  });
+  const app = agreementRouterApp(invalidProvider);
+  const { server, baseUrl } = await startServer(app);
+  try {
+    const res = await fetch(`${baseUrl}/api/ai/agreements/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'A valid agreement.' }),
+    });
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).code, 'AI_INVALID_RESPONSE');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

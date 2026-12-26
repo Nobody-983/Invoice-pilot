@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Loader2,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api, apiErrorMessage } from '../services/api';
@@ -308,6 +309,30 @@ export default function MessagesPage() {
                     <Send className="h-3.5 w-3.5" /> Send
                   </Button>
                 </form>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    if (!activeId) return;
+                    api
+                      .messageAssistant({
+                        conversationId: activeId,
+                        projectId: null,
+                        messageBody: 'Draft a professional message about our project.',
+                        action: 'draft',
+                      })
+                      .then((data) => {
+                        alert('Message Assistant Response:\n' + JSON.stringify(data, null, 2));
+                      })
+                      .catch((err) => {
+                        alert('Message assistant request failed: ' + err.message);
+                      });
+                  }}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" /> AI Message Assistant
+                  </Button>
               </>
             ) : (
               <div className="flex flex-1 items-center justify-center p-8 text-xs text-slate-500">

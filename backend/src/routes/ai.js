@@ -30,6 +30,13 @@ import {
   RISK_ENGINE_VERSION,
 } from '../services/ai/riskService.js';
 import { getAuthorizedProject } from '../services/ai/projectAccessService.js';
+import {
+  buildDisputeAssistantPrompt,
+  disputeSuggestionSchema,
+  disputeResponseSchema,
+  messageAssistantSchema,
+  messageResponseSchema,
+} from '../services/ai/schemas.js';
 
 const projectIdParamSchema = z.string().uuid();
 
@@ -230,6 +237,141 @@ export function createAiRouter({
         projectId: project.id,
       });
       return res.json(result);
+    })
+  );
+
+  // Phase 6: Dispute Assistant. Read-only AI help for organizing evidence,
+  // summarizing disagreements, and drafting dispute explanations. AI must not
+  // decide who wins a dispute - all actions require explicit user authorization.
+  router.post(
+    '/disputes/assistant',
+    validateBody(disputeSuggestionSchema),
+    aiRoute(async (req, res) => {
+      const { projectId, milestoneId, disputeId, context } = req.validatedBody;
+
+      // Authorize: user must be a participant in the project
+      const project = await getAuthorizedProject(projectId, req.user);
+
+      // Load dispute data if disputeId provided
+      let disputeData = null;
+      if (disputeId) {
+        const [disputeRes] = await query(
+          `SELECT d.*, m.milestone_index, m.title AS milestone_title, m.amount_units,
+                   p.freelancer_id, p.client_id, p.client_wallet_address
+            FROM disputes d
+            JOIN milestones m ON m.id = d.milestone_id
+            JOIN projects p ON p.id = d.project_id
+            WHERE d.id = $1 AND d.project_id = $2`,
+          [disputeId, projectId]
+        );
+        if (!disputeRes.rows.length) {
+          throw new AppError(404, 'Dispute not found for this project');
+        }
+        disputeData = disputeRes.rows[0];
+      }
+
+      // Build the AI prompt from the dispute context
+      const prompt = buildDisputeAssistantPrompt({
+        project,
+        disputeData,
+        context,
+        milestoneId,
+      });
+
+      // Call the AI provider for structured dispute assistance
+      const raw = await aiProvider.generateStructured({
+        system: 'You are InvoicePilot\'s Dispute Assistant. Help the user organize evidence, summarize disagreements, and draft professional dispute explanations. Never decide who wins a dispute. All suggestions require user approval. Return valid JSON only.',
+        user: prompt,
+        schema: disputeResponseSchema,
+      });
+
+      const validated = disputeResponseSchema.safeParse(raw);
+      if (!validated.success) {
+        throw new AiError(
+          AI_ERROR_CODES.INVALID_RESPONSE,
+          'AI dispute response did not match the expected structure.',
+          {
+            statusCode: 502,
+            details: {
+              issues: validated.error.errors.map((issue) => ({
+                path: issue.path.join('.'),
+                code: issue.code,
+              })),
+            },
+          }
+        );
+      }
+
+      res.json({
+        disputeId: disputeId || null,
+        projectId: project.id,
+        suggestions: validated.data,
+        meta: {
+          aiGenerated: true,
+          readOnly: true,
+          generatedAt: new Date().toISOString(),
+        },
+      });
+    })
+  );
+
+  // Phase 7: Message Assistant. Read-only AI help for drafting professional
+  // messages, rewriting unclear messages, and improving communication between
+  // employers and freelancers. Summarizes long conversations when authorized.
+  router.post(
+    '/messages/assistant',
+    validateBody(messageAssistantSchema),
+    aiRoute(async (req, res) => {
+      const { conversationId, projectId, messageBody, action } = req.validatedBody;
+
+      // Authorize: user must have access to this project/conversation
+      let project;
+      if (projectId) {
+        project = await getAuthorizedProject(projectId, req.user);
+      }
+
+      // Build the AI prompt based on the action
+      const prompt = buildMessageAssistantPrompt({
+        conversationId,
+        project,
+        messageBody,
+        action,
+      });
+
+      // Call the AI provider for structured message assistance
+      const raw = await aiProvider.generateStructured({
+        system: 'You are InvoicePilot\'s Message Assistant. Help users draft professional messages, rewrite unclear messages, and improve communication between employers and freelancers. Return valid JSON only.',
+        user: prompt,
+        schema: messageResponseSchema,
+      });
+
+      const validated = messageResponseSchema.safeParse(raw);
+      if (!validated.success) {
+        throw new AiError(
+          AI_ERROR_CODES.INVALID_RESPONSE,
+          'AI message response did not match the expected structure.',
+          {
+            statusCode: 502,
+            details: {
+              issues: validated.error.errors.map((issue) => ({
+                path: issue.path.join('.'),
+                code: issue.code,
+              })),
+            },
+          }
+        );
+      }
+
+      res.json({
+        conversationId: conversationId || null,
+        projectId: project?.id || null,
+        suggestions: validated.data,
+        meta: {
+          aiGenerated: true,
+          readOnly: true,
+          generatedAt: new Date().toISOString(),
+        },
+      });
     })
   );
 

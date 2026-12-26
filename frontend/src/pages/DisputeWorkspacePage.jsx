@@ -6,6 +6,7 @@ import {
   ShieldCheck,
   AlertTriangle,
   MessageSquare,
+  Sparkles,
   Clock,
   Wallet,
 } from 'lucide-react';
@@ -302,6 +303,29 @@ export default function DisputeWorkspacePage() {
                     <Send className="h-3.5 w-3.5" /> Send
                   </Button>
                 </form>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    if (!active) return;
+                    api
+                      .disputeAssistant({
+                        projectId: newProject?.id,
+                        disputeId: active.id,
+                        context: 'Organize evidence and provide a summary of the disagreement.',
+                      })
+                      .then((data) => {
+                        alert('Dispute Assistant Response:\n' + JSON.stringify(data, null, 2));
+                      })
+                      .catch((err) => {
+                        alert('Dispute assistant request failed: ' + err.message);
+                      });
+                  }}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" /> AI Dispute Assistant
+                  </Button>
 
                 {isResolver ? (
                   <div className="space-y-3 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.04] p-4">

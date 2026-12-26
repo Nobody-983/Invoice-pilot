@@ -79,7 +79,7 @@ function boundedIntEnv(value, fallback, { min, max }) {
 // AI is optional. Unknown providers and invalid numeric limits fail closed to
 // the disabled default so a bad AI setting can never stop the application or
 // make AI availability required for core workflows.
-const AI_PROVIDERS = new Set(['none', 'openai-compatible', 'anthropic']);
+const AI_PROVIDERS = new Set(['none', 'openai-compatible', 'anthropic', 'gemini']);
 const rawAiProvider = cleanEnvValue(process.env.AI_PROVIDER).toLowerCase();
 const aiProvider = AI_PROVIDERS.has(rawAiProvider) ? rawAiProvider : 'none';
 
@@ -206,8 +206,17 @@ export const config = {
   // Server-side only. Never expose apiKey through any API response or VITE_* var.
   ai: {
     provider: aiProvider,
-    apiKey: cleanEnvValue(process.env.AI_API_KEY),
-    model: cleanEnvValue(process.env.AI_MODEL),
+    // API key: use the per-provider key, never expose Gemini key unless gemini is selected
+    apiKey:
+      aiProvider === 'gemini'
+        ? (process.env.GEMINI_API_KEY || '')
+        : (process.env.AI_API_KEY || ''),
+    model:
+      aiProvider === 'gemini' && process.env.GEMINI_MODEL
+        ? process.env.GEMINI_MODEL
+        : (aiProvider !== 'none' && process.env.AI_MODEL
+          ? process.env.AI_MODEL
+          : ''),
     baseUrl: cleanEnvValue(process.env.AI_BASE_URL),
     timeoutMs: boundedIntEnv(process.env.AI_TIMEOUT_MS, 20000, { min: 1000, max: 120000 }),
     maxOutputTokens: boundedIntEnv(process.env.AI_MAX_OUTPUT_TOKENS, 2000, {
@@ -218,6 +227,11 @@ export const config = {
       min: 1,
       max: 1000,
     }),
+    // Google Gen AI specific configuration (only active when gemini provider)
+    gemini: {
+      apiKey: aiProvider === 'gemini' ? (process.env.GEMINI_API_KEY || '') : '',
+      model: aiProvider === 'gemini' ? (process.env.GEMINI_MODEL || '') : '',
+    },
   },
   stellar: {
     network: cleanEnvValue(process.env.STELLAR_NETWORK) || 'TESTNET',

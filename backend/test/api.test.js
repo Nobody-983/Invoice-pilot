@@ -13,8 +13,28 @@ process.env.JWT_SECRET = 'test_secret_invoicepilot';
 process.env.STELLAR_ESCROW_CONTRACT_ID = '';
 process.env.STELLAR_RESOLVER_PUBLIC_KEY = '';
 
+// AI provider must be decided before any application module is imported.
+// config/env.js reads process.env.AI_PROVIDER exactly once when it is first
+// imported and never re-reads it. Setting it here (before the dynamic imports
+// below) is what reaches config.ai.provider; setting it later in test.before
+// changes process.env only, because the value is already baked into the
+// imported config object. dotenv.config() does not overwrite variables that
+// already exist, so this also wins over the value in backend/.env.
+const originalAiProvider = process.env.AI_PROVIDER;
+process.env.AI_PROVIDER = 'none';
+process.env.GEMINI_API_KEY = '';
+process.env.GEMINI_MODEL = '';
+
+const { config } = await import('../src/config/env.js');
 const { createApp } = await import('../src/app.js');
 const { pool } = await import('../src/db/pool.js');
+
+if (config.ai.provider !== 'none') {
+  throw new Error(
+    `Expected test AI provider to be 'none', but config.ai.provider is '${config.ai.provider}'. ` +
+      'Check that no module imports the app config before this file sets AI_PROVIDER.'
+  );
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const migrationsDir = path.resolve(__dirname, '../../database/migrations');
@@ -67,6 +87,9 @@ async function authenticate(keypair, overrides = {}) {
 }
 
 test.before(async () => {
+  // The AI provider is pinned to 'none' above, before the imports. No override here:
+  // config/env.js already captured that value.
+
   for (const file of migrationFiles) {
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
     await pool.query(sql);
@@ -86,6 +109,9 @@ test.before(async () => {
 test.after(async () => {
   await new Promise((resolve) => server.close(resolve));
   await pool.end();
+  // Restore environment state for any other suite that runs in the same process.
+  if (originalAiProvider === undefined) delete process.env.AI_PROVIDER;
+  else process.env.AI_PROVIDER = originalAiProvider;
 });
 
 test('health, Stellar config, and legacy email auth endpoints removed', async () => {
@@ -2031,4 +2057,5 @@ test('AI project assistant is read-only, authorized, grounded and isolated to th
   } finally {
     await new Promise((resolve) => aiServer.close(resolve));
   }
+  // Environment is restored in test.after; nothing to do here.
 });
