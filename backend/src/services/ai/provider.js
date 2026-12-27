@@ -1,4 +1,5 @@
 import { AI_LIMITS } from './schemas.js';
+import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
 
 const GEMINI_DIAGNOSTIC_MAX_MESSAGE_CHARS = 1000;
@@ -153,6 +154,138 @@ function extractAnthropicContent(envelope) {
     .join('');
 }
 
+/**
+ * Best-effort conversion of a Zod schema into the JSON Schema subset accepted by
+ * Gemini's structured output (responseJsonSchema). Only structural types are
+ * converted; validation constraints (min/max/regex) are enforced afterwards by
+ * the application Zod schema, so the model is guided by shape rather than by
+ * exact bounds. Returns null if conversion fails.
+ */
+function zodToGeminiSchema(zodSchema) {
+  try {
+    return convertZod(zodSchema);
+  } catch {
+    return null;
+  }
+}
+
+function unwrapModifiers(schema) {
+  let current = schema;
+  while (
+    current instanceof z.ZodOptional ||
+    current instanceof z.ZodNullable ||
+    current instanceof z.ZodDefault ||
+    current instanceof z.ZodEffects ||
+    current instanceof z.ZodCatch ||
+    current instanceof z.ZodPipeline
+  ) {
+    if (current instanceof z.ZodOptional || current instanceof z.ZodNullable) {
+      current = current.unwrap();
+    } else if (current instanceof z.ZodDefault) {
+      current = current.removeDefault();
+    } else if (current instanceof z.ZodEffects) {
+      current = current.innerType();
+    } else if (current instanceof z.ZodCatch) {
+      current = current.removeCatch();
+    } else if (current instanceof z.ZodPipeline) {
+      current = current.in;
+    }
+  }
+  return current;
+}
+
+function isOptionalOrHasDefault(schema) {
+  return (
+    schema instanceof z.ZodOptional ||
+    schema instanceof z.ZodDefault ||
+    schema instanceof z.ZodCatch
+  );
+}
+
+function convertZod(schema) {
+  const s = unwrapModifiers(schema);
+
+  if (s instanceof z.ZodString) {
+    if (s instanceof z.ZodEnum) {
+      return { type: 'string', enum: s.options };
+    }
+    if (s instanceof z.ZodNativeEnum) {
+      return { type: 'string', enum: Object.values(s.enum) };
+    }
+    if (s instanceof z.ZodLiteral) {
+      const v = s.value;
+      if (typeof v === 'string') return { type: 'string', enum: [v] };
+      if (typeof v === 'number') return { type: 'number', enum: [v] };
+      if (typeof v === 'boolean') return { type: 'boolean' };
+    }
+    return { type: 'string' };
+  }
+  if (s instanceof z.ZodNumber) {
+    // Distinguish integers for Gemini.
+    const isInt =
+      typeof s._def?.checks === 'object' &&
+      Array.isArray(s._def?.checks) &&
+      s._def.checks.some((c) => c.kind === 'int');
+    return { type: isInt ? 'integer' : 'number' };
+  }
+  if (s instanceof z.ZodBoolean) return { type: 'boolean' };
+  if (s instanceof z.ZodBigInt) return { type: 'string' };
+  if (s instanceof z.ZodDate) return { type: 'string', format: 'date-time' };
+  if (s instanceof z.ZodArray) {
+    return { type: 'array', items: convertZod(s.element) };
+  }
+  if (s instanceof z.ZodTuple) {
+    return { type: 'array', items: {} };
+  }
+  if (s instanceof z.ZodObject) {
+    const shape = s.shape || {};
+    const properties = {};
+    const required = [];
+    for (const [key, val] of Object.entries(shape)) {
+      properties[key] = convertZod(val);
+      const base = val;
+      if (!isOptionalOrHasDefault(base)) {
+        // nullable alone is still required (value may be null but field must exist)
+        required.push(key);
+      }
+      // optional/default fields are not required; nullable alone stays required
+    }
+    const out = { type: 'object', properties };
+    if (required.length > 0) out.required = required;
+    return out;
+  }
+  if (s instanceof z.ZodEnum) {
+    return { type: 'string', enum: s.options };
+  }
+  if (s instanceof z.ZodNativeEnum) {
+    return { type: 'string', enum: Object.values(s.enum) };
+  }
+  if (s instanceof z.ZodLiteral) {
+    const v = s.value;
+    if (typeof v === 'string') return { type: 'string', enum: [v] };
+    if (typeof v === 'number') return { type: 'number', enum: [v] };
+    if (typeof v === 'boolean') return { type: 'boolean' };
+    return { type: 'string' };
+  }
+  if (s instanceof z.ZodUnion || s instanceof z.ZodDiscriminatedUnion) {
+    const opts = Array.isArray(s.options) ? s.options : [];
+    return { anyOf: opts.map(convertZod) };
+  }
+  if (s instanceof z.ZodNullable) {
+    const inner = convertZod(s.unwrap());
+    inner.nullable = true;
+    return inner;
+  }
+  if (s instanceof z.ZodRecord) {
+    return { type: 'object', additionalProperties: convertZod(s.valueSchema) };
+  }
+  if (s instanceof z.ZodMap) {
+    return { type: 'object' };
+  }
+  // Unknown: treat as string to avoid hard failure.
+  return { type: 'string' };
+}
+
 export function createAiProvider(
   aiConfig = {},
   { fetchImpl = globalThis.fetch, isProduction = false } = {}
@@ -283,7 +416,7 @@ export function createAiProvider(
     }
   }
 
-  async function invoke({ system, user, maxTokens }) {
+  async function invoke({ system, user, maxTokens, schema } = {}) {
     const tokenBudget =
       Number.isInteger(maxTokens) && maxTokens > 0
         ? Math.min(maxTokens, maxOutputTokens)
@@ -352,10 +485,19 @@ export function createAiProvider(
           ? Math.min(maxTokens, maxOutputTokens)
           : maxOutputTokens;
       try {
+        const requestConfig = {};
+        if (schema) {
+          const jsonSchema = zodToGeminiSchema(schema);
+          if (jsonSchema) {
+            requestConfig.responseMimeType = 'application/json';
+            requestConfig.responseJsonSchema = jsonSchema;
+          }
+        }
         const result = await geminiClient.models.generateContent({
           model: geminiModel,
           contents: user,
           systemInstruction: system,
+          ...(Object.keys(requestConfig).length > 0 ? { config: requestConfig } : {}),
         });
         let content;
         if (result?.text !== undefined) {
@@ -431,7 +573,7 @@ export function createAiProvider(
       throw new TypeError('generateStructured requires non-empty system and user prompts');
     }
 
-    const content = await invoke({ system, user, maxTokens });
+    const content = await invoke({ system, user, maxTokens, schema });
     const parsed = extractJson(content);
     const result = schema.safeParse(parsed);
     if (!result.success) {

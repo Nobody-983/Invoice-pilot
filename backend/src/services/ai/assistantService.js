@@ -193,6 +193,31 @@ export function buildProjectAssistantPrompt({ snapshot, messages }) {
  *    into the required JSON shape and re-validate with the strict schema.
  * 3. Otherwise, raise the existing AI_INVALID_RESPONSE error.
  */
+/**
+ * Normalize alternative field names into the assistant response shape without
+ * fabricating content. Aliases are only used when the canonical field is
+ * missing or invalid; the result is still validated by the strict schema.
+ */
+function normalizeAssistantObject(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
+  const out = { ...obj };
+  if (typeof out.answer !== 'string' || out.answer.trim().length === 0) {
+    for (const key of ['response', 'text', 'message', 'content', 'reply', 'output']) {
+      if (typeof out[key] === 'string' && out[key].trim().length > 0) {
+        out.answer = out[key];
+        break;
+      }
+    }
+  }
+  if (!Array.isArray(out.suggestedNextSteps)) {
+    out.suggestedNextSteps = [];
+  }
+  if (typeof out.needsClarification !== 'boolean') {
+    out.needsClarification = false;
+  }
+  return out;
+}
+
 export function normalizeAssistantResponse(raw, maxChars = AI_LIMITS.assistantAnswerMaxChars) {
   // Support both Gemini plain text and already-parsed structured results from
   // injected or mocked providers. validateStructured() in provider.js already
@@ -219,7 +244,8 @@ export function normalizeAssistantResponse(raw, maxChars = AI_LIMITS.assistantAn
     }
 
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const validated = assistantResponseSchema.safeParse(parsed);
+      const normalized = normalizeAssistantObject(parsed);
+      const validated = assistantResponseSchema.safeParse(normalized);
       if (validated.success) {
         return validated.data;
       }
@@ -283,7 +309,8 @@ export function normalizeAssistantResponse(raw, maxChars = AI_LIMITS.assistantAn
   }
 
   if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
-    const validated = assistantResponseSchema.safeParse(raw);
+    const normalized = normalizeAssistantObject(raw);
+    const validated = assistantResponseSchema.safeParse(normalized);
     if (!validated.success) {
       throw new AiError(
         AI_ERROR_CODES.INVALID_RESPONSE,

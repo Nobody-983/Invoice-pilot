@@ -137,6 +137,67 @@ export function buildAgreementUserPrompt({ text, projectDocument }) {
  * Read-only: calls the AI provider and returns a validated analysis, performs
  * no database writes and never accepts or modifies the agreement.
  */
+/**
+ * Normalize alternative representations of an agreement analysis into the
+ * canonical shape. Only field-name aliases and missing-container defaults are
+ * applied; no facts, evidence, clauses, risks or recommendations are invented.
+ * The normalized value is still validated by agreementAnalysisSchema.
+ */
+export function normalizeAgreementAnalysis(raw) {
+  // Allow string inputs (some providers/tests return JSON text).
+  let value = raw;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (text.length === 0) return value;
+    const unfenced = text.replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i, '$1').trim();
+    try {
+      value = JSON.parse(unfenced);
+    } catch {
+      // Try bounded object extraction.
+      const start = unfenced.indexOf('{');
+      const end = unfenced.lastIndexOf('}');
+      if (start !== -1 && end > start) {
+        try {
+          value = JSON.parse(unfenced.slice(start, end + 1));
+        } catch {
+          return raw;
+        }
+      } else {
+        return raw;
+      }
+    }
+  }
+
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return raw;
+
+  const out = { ...value };
+
+  // summary aliases
+  if (typeof out.summary !== 'string' || out.summary.trim().length === 0) {
+    for (const key of ['overview', 'description', 'abstract', 'analysis', 'title']) {
+      if (typeof out[key] === 'string' && out[key].trim().length > 0) {
+        out.summary = out[key];
+        break;
+      }
+    }
+  }
+
+  // facts container aliases
+  if (out.facts === null || out.facts === undefined) {
+    for (const key of ['extractedFacts', 'extracted_facts', 'terms', 'details']) {
+      if (out[key] && typeof out[key] === 'object' && !Array.isArray(out[key])) {
+        out.facts = out[key];
+        break;
+      }
+    }
+  }
+  if (out.facts === null || out.facts === undefined) {
+    out.facts = {};
+  }
+
+  return out;
+}
+
 export async function analyzeAgreement({
   aiProvider,
   text = null,
@@ -162,8 +223,13 @@ export async function analyzeAgreement({
     schema: agreementAnalysisSchema,
   });
 
+  // Normalize alternative field names and missing containers without fabricating
+  // extracted facts or evidence. The result is still validated by the strict
+  // schema; anything that cannot be safely normalized fails validation.
+  const normalized = normalizeAgreementAnalysis(raw);
+
   // Defense in depth: validate again even if a custom provider was injected.
-  const validated = agreementAnalysisSchema.safeParse(raw);
+  const validated = agreementAnalysisSchema.safeParse(normalized);
   if (!validated.success) {
     throw new AiError(
       AI_ERROR_CODES.INVALID_RESPONSE,

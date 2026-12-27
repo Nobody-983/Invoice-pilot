@@ -734,7 +734,8 @@ export async function generateRiskNarrative({ aiProvider, assessment } = {}) {
     raw = normalizeNarrativeText(text);
   }
 
-  const validated = riskNarrativeSchema.safeParse(raw);
+  const normalized = normalizeRiskNarrativeObject(raw);
+  const validated = riskNarrativeSchema.safeParse(normalized);
   if (!validated.success) {
     throw new AiError(
       AI_ERROR_CODES.INVALID_RESPONSE,
@@ -761,14 +762,60 @@ export async function generateRiskNarrative({ aiProvider, assessment } = {}) {
  * @param {string} text
  * @returns {{ summary: string, prioritizedActions: string[] }}
  */
+function normalizeRiskNarrativeObject(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const out = { ...raw };
+  if (typeof out.summary !== 'string' || out.summary.trim().length === 0) {
+    for (const key of ['explanation', 'overview', 'text', 'message', 'content', 'narrative']) {
+      if (typeof out[key] === 'string' && out[key].trim().length > 0) {
+        out.summary = out[key];
+        break;
+      }
+    }
+  }
+  if (!Array.isArray(out.prioritizedActions)) {
+    for (const key of ['actions', 'prioritized_actions', 'recommendations', 'steps', 'nextSteps']) {
+      if (Array.isArray(out[key])) {
+        out.prioritizedActions = out[key].filter((v) => typeof v === 'string');
+        break;
+      }
+    }
+    if (!Array.isArray(out.prioritizedActions)) out.prioritizedActions = [];
+  }
+  return out;
+}
+
 function normalizeNarrativeText(text) {
-  const summary = typeof text === 'string' ? text.trim() : '';
-  if (summary.length === 0) {
+  const raw = typeof text === 'string' ? text.trim() : '';
+  if (raw.length === 0) {
     throw new AiError(
       AI_ERROR_CODES.INVALID_RESPONSE,
       'AI narrative response is empty.',
       { statusCode: 502 }
     );
   }
-  return { summary, prioritizedActions: [] };
+
+  // If the provider returned JSON (possibly fenced), extract the summary and
+  // actions from it instead of treating the whole JSON as prose.
+  let parsed = null;
+  const unfenced = raw.replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i, '$1').trim();
+  try {
+    parsed = JSON.parse(unfenced);
+  } catch {
+    parsed = null;
+  }
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const normalized = normalizeRiskNarrativeObject(parsed);
+    if (typeof normalized.summary === 'string' && normalized.summary.trim().length > 0) {
+      return {
+        summary: normalized.summary.trim(),
+        prioritizedActions: Array.isArray(normalized.prioritizedActions)
+          ? normalized.prioritizedActions
+          : [],
+      };
+    }
+  }
+
+  // Plain conversational text becomes the summary; no actions are fabricated.
+  return { summary: raw, prioritizedActions: [] };
 }
