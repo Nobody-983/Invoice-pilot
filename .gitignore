@@ -23,4 +23,5 @@ Thumbs.db
 backend/uploads/
 *.sqlite
 config.bat
+
 .env
